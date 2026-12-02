@@ -1,12 +1,13 @@
 <!doctype html>
-<!-- DEOS VERSION : V5.30-D27.3-PROD | FICHIER : index.html -->
+<!-- DEOS VERSION : V5.30-D29-PROD | FICHIER : index.html -->
 <html lang="fr">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DEOS V5.30-D27.3-PROD</title>
-  <link rel="stylesheet" href="style.css?v=530D27.3-PROD" />
+  <title>DEOS V5.30-D29-PROD</title>
+  <link rel="stylesheet" href="style.css?v=530D29-PROD" />
 
+  <link rel="stylesheet" href="tools/grouped-navigation.css?v=29" />
   <style>
     /* V5.24D — iPad/Safari : conserver la correction du débordement horizontal de la barre latérale. */
     .sidebar { overflow-x: hidden !important; }
@@ -84,26 +85,45 @@
     <div id="brandVersion" class="version-chip" aria-label="Version de l'application"></div>
     <div id="brandEnvironment" class="environment-chip" hidden></div>
 
-    <div class="sidebar-nav" aria-label="Navigation principale">
+    <nav class="sidebar-nav" aria-label="Navigation principale">
       <button class="nav active" data-view="cockpit">🏠 Cockpit</button>
-      <button class="nav" data-view="graph">🕸️ Vue graphique</button>
-      <button class="nav" data-view="folders">⭐ Dossiers</button>
-      <button class="nav" data-view="projects">📁 Projets</button>
-      <button class="nav" data-view="actions">✅ Actions</button>
-      <button class="nav" data-view="decisions">📌 Décisions</button>
-      <button class="nav" data-view="directionCommitments">🎯 Engagements Direction</button>
-      <button class="nav" data-view="mailPilot">📬 Messagerie / Pilotage</button>
-      <button class="nav" data-view="performance">📊 Performance</button>
-      <button class="nav" data-view="priorities">🎯 Priorités / To-Do</button>
-      <button class="nav" data-view="actionPlans">🗓️ Plans d'action</button>
-      <button class="nav" data-view="managers">👥 Managers</button>
-      <button class="nav" data-view="journal">📝 Journal opérationnel</button>
-      <button class="nav" data-view="documents">📄 Documents</button>
-      <button class="nav" data-view="links">🔗 Liens</button>
-      <button class="nav" onclick="DeosSafeguard.open()">🔎 Contrôle des saisies</button>
-      <button class="nav nav-settings" data-view="settings">⚙️ Paramètres</button>
-      <button class="nav" data-view="activity">🕘 Agenda / Réunions</button>
-    </div>
+      <details class="dn-group" data-nav-group="pilotage">
+        <summary><span>🎯 Pilotage</span><small class="dn-current"></small></summary>
+        <div class="dn-children">
+          <button class="nav" data-view="folders">Dossiers</button>
+          <button class="nav" data-view="projects">Projets</button>
+          <button class="nav" data-view="actions">Actions et priorités</button>
+          <button class="nav" data-view="decisions">Décisions</button>
+          <button class="nav" data-view="actionPlans">Plans d’action</button>
+          <button class="nav" data-view="directionCommitments">Engagements Direction</button>
+          <button class="nav" data-view="performance">Performance</button>
+          <button class="nav" data-view="graph">Vue graphique</button>
+        </div>
+      </details>
+      <details class="dn-group" data-nav-group="management">
+        <summary><span>👥 Management</span><small class="dn-current"></small></summary>
+        <div class="dn-children">
+          <button class="nav" data-view="managers">Managers</button>
+          <button class="nav" data-view="journal">Journal opérationnel</button>
+        </div>
+      </details>
+      <details class="dn-group" data-nav-group="jarvis">
+        <summary><span>🗓️ Réunions &amp; messagerie</span><small class="dn-current"></small></summary>
+        <div class="dn-children">
+          <button class="nav" data-view="activity">Agenda / Réunions</button>
+          <button class="nav" data-view="mailPilot">Messagerie / Pilotage</button>
+        </div>
+      </details>
+      <details class="dn-group" data-nav-group="resources">
+        <summary><span>📚 Ressources</span><small class="dn-current"></small></summary>
+        <div class="dn-children">
+          <button class="nav" data-view="documents">Documents</button>
+          <button class="nav" data-view="links">Liens</button>
+          <button class="nav" onclick="DeosSafeguard.open()">Contrôle des saisies</button>
+        </div>
+      </details>
+    </nav>
+    <button class="nav nav-settings dn-settings" data-view="settings">⚙️ Paramètres</button>
   </aside>
 
   <main class="main">
@@ -130,7 +150,8 @@
   <script src="tools/direction-release.js?v=27"></script>
   <script src="tools/test-recovery.js?v=27.1"></script>
   <script src="tools/safeguard.js?v=27.3"></script>
-  <script src="app.js?v=530D27.3-PROD"></script>
+  <script src="tools/grouped-navigation.js?v=29"></script>
+  <script src="app.js?v=530D29-PROD"></script>
 </body>
 </html>
 

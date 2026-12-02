@@ -8,6 +8,6 @@ setTimeout(()=>{try{
  const nav=w.document.querySelector('[data-view="directionCommitments"]');assert(nav);nav.click();let text=w.document.getElementById('app').textContent;assert(text.includes('0 / 11'));assert(text.includes('Finaliser le benchmark'));assert(text.includes('Échéance : À définir'));
  const a=plan.data.actions.find(a=>a.directionCommitments?.some(x=>x.number===3));w.openAction(a.id);assert(w.document.body.textContent.includes(a.title));w.toggleAction(a.id);w.setView('directionCommitments');assert(w.document.getElementById('app').textContent.includes('1 / 11'));
  w.setView('folders');for(const name of Object.keys(w.DeosCodir.targets))assert(w.document.getElementById('app').textContent.includes(name));
- assert(!w.DeosTest,'Production must not use the isolated TEST runtime');assert(w.document.getElementById('brandVersion').textContent.includes('D27'));
+ assert(!w.DeosTest,'Production must not use the isolated TEST runtime');assert(w.document.getElementById('brandVersion').textContent.includes('D29'));
  console.log('PASS: navigation intégrée, 11 objectifs issus des actions, ouverture/modification native, statut actualisé, six dossiers et absence du stockage TEST en PROD.');
  }catch(e){console.error(e);process.exitCode=1}finally{w.close();}},500);
