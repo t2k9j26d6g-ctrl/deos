@@ -1,4 +1,4 @@
-const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D29-PROD";
+const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-PROD";
 // Notes N2 TEST — boîte d’entrée opérationnelle : Notes à traiter dans le Cockpit.
 
 // -- V5.23C : feedback visuel commun pour les actions asynchrones ----------------
@@ -2470,10 +2470,10 @@ function setView(view) {
   currentView = view;
   if (view !== "graph" && !graphNavigationLock) graphReturnContext = null;
   document.querySelectorAll(".nav").forEach(btn => btn.classList.toggle("active", btn.dataset.view === view));
-  const titles = { directionCommitments: "Engagements Direction", mailPilot: "Messagerie / Pilotage", cockpit: "Cockpit décisionnel", graph: "Vue graphique", folders: "Dossiers", performance: "Performance", priorities: "Actions · Mes priorités", actionPlans: "Plans d'action", actions: "Actions", managers: "Managers V5", projects: "Projets V5", decisions: "Décisions V5", journal: "Journal", documents: "Documents", links: "Liens utiles", activity: "Agenda / Réunions", settings: "Paramètres" };
+  const titles = { codirJarvis: "CODIR & Jarvis", directionCommitments: "Engagements Direction", mailPilot: "Messagerie / Pilotage", cockpit: "Cockpit décisionnel", graph: "Vue graphique", folders: "Dossiers", performance: "Performance", priorities: "Actions · Mes priorités", actionPlans: "Plans d'action", actions: "Actions", managers: "Managers V5", projects: "Projets V5", decisions: "Décisions V5", journal: "Journal", documents: "Documents", links: "Liens utiles", activity: "Agenda / Réunions", settings: "Paramètres" };
   window.DeosNavigation?.sync(view);
   document.getElementById("viewTitle").textContent = titles[view] || identity.appName;
-  const views = { directionCommitments: renderDirectionCommitments, mailPilot: renderMailPilot, cockpit: renderCockpit, graph: renderGraph, folders: renderFolders, performance: renderPerformance, priorities: renderPriorities, actionPlans: renderActionPlans, actions: renderActions, managers: renderManagers, projects: renderProjects, decisions: renderDecisions, journal: renderJournal, documents: renderDocuments, links: renderLinks, activity: renderActivity, settings: renderSettings };
+  const views = { codirJarvis: () => window.DeosJarvis?.render(), directionCommitments: renderDirectionCommitments, mailPilot: renderMailPilot, cockpit: renderCockpit, graph: renderGraph, folders: renderFolders, performance: renderPerformance, priorities: renderPriorities, actionPlans: renderActionPlans, actions: renderActions, managers: renderManagers, projects: renderProjects, decisions: renderDecisions, journal: renderJournal, documents: renderDocuments, links: renderLinks, activity: renderActivity, settings: renderSettings };
   if (views[view]) views[view]();
 }
 
@@ -5242,7 +5242,7 @@ function renderCockpit() {
   const agenda = getCockpitAgenda(agendaFilter);
   const identityLine = `${identity.siteName || identityDefaults.siteName} · ${identityName()} · ${today()} · S${week}`;
 
-  appHtml(`
+  appHtml(`<div id="medReminder">${window.DeosMed?.html() || ""}</div>
     <div class="card hero cockpit-header-card">
       <div class="cockpit-header-main">
         <div>
@@ -30567,4 +30567,27 @@ function prepareMailBriefTracking(index) {
   document.getElementById('mailPilotForm').open=true;
   for(const [id,value] of Object.entries({mpTarget:'',mpTitle:item.title,mpCategory:item.category,mpOwner:item.owner,mpDue:item.due,mpUrl:item.url}))document.getElementById(id).value=value || '';
   document.getElementById('mpTitle').focus();
+}
+
+
+/* D31 PROD — native persistence, no TEST runtime or TEST data import. */
+if (!window.DeosTest && window.DeosJarvisProdStorage) {
+  const jarvisReadEntities = ['agenda','meetingPreparations','decisions','actions','documents','projects','folders','managers'];
+  window.DeosCodirBridge = window.DeosJarvisProdStorage.create({
+    storage: localStorage,
+    read: () => Object.fromEntries([...jarvisReadEntities.map(n => [n, state[n] || []]), ['externalCalendarEvents', state.externalCalendarEvents || []]]),
+    normalize: (n, rows) => normalizeCollection(n, rows),
+    apply: (rows, names) => { for (const n of names) { window.DeosSafeguard?.capture(n,state[n],'avant Jarvis'); state[n] = rows[n]; } },
+    persist,
+    warn: message => { console.warn('[Jarvis]',message); const el=document.getElementById('jNotice');if(el){el.textContent=message;el.setAttribute('role','alert');} },
+    open(type,id) {
+      if(!id)throw Error('Élément introuvable.');
+      if(type==='decisions')return openDecision(id);
+      if(type==='actions')return openAction(id);
+      if(type==='documents'){setView('documents');return editDocument(id);}
+      if(type==='agenda'){setView('activity');return openAgendaModal(id);}
+      throw Error('Type inconnu.');
+    }
+  });
+  if(window.DeosMed)window.DeosMed.install({...window.DeosCodirBridge,sync:()=>googleLastSyncAt});
 }

@@ -1,13 +1,14 @@
 <!doctype html>
-<!-- DEOS VERSION : V5.30-D29-PROD | FICHIER : index.html -->
+<!-- DEOS VERSION : V5.30-D31-PROD | FICHIER : index.html -->
 <html lang="fr">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>DEOS V5.30-D29-PROD</title>
-  <link rel="stylesheet" href="style.css?v=530D29-PROD" />
+  <title>DEOS V5.30-D31-PROD</title>
+  <link rel="stylesheet" href="style.css?v=530D31-PROD" />
 
   <link rel="stylesheet" href="tools/grouped-navigation.css?v=29" />
+  <link rel="stylesheet" href="tools/codir-jarvis.css?v=31" />
   <style>
     /* V5.24D — iPad/Safari : conserver la correction du débordement horizontal de la barre latérale. */
     .sidebar { overflow-x: hidden !important; }
@@ -108,8 +109,9 @@
         </div>
       </details>
       <details class="dn-group" data-nav-group="jarvis">
-        <summary><span>🗓️ Réunions &amp; messagerie</span><small class="dn-current"></small></summary>
+        <summary><span>🎙️ Jarvis &amp; réunions</span><small class="dn-current"></small></summary>
         <div class="dn-children">
+          <button class="nav" data-view="codirJarvis">CODIR &amp; Jarvis</button>
           <button class="nav" data-view="activity">Agenda / Réunions</button>
           <button class="nav" data-view="mailPilot">Messagerie / Pilotage</button>
         </div>
@@ -151,7 +153,11 @@
   <script src="tools/test-recovery.js?v=27.1"></script>
   <script src="tools/safeguard.js?v=27.3"></script>
   <script src="tools/grouped-navigation.js?v=29"></script>
-  <script src="app.js?v=530D29-PROD"></script>
+  <script src="tools/jarvis-prod-storage.js?v=31"></script>
+  <script src="tools/codir-jarvis-core.js?v=31"></script>
+  <script src="tools/comdir-med.js?v=31"></script>
+  <script src="tools/codir-jarvis.js?v=31"></script>
+  <script src="app.js?v=530D31-PROD"></script>
 </body>
 </html>
 

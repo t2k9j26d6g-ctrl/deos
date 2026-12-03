@@ -2,7 +2,7 @@
   "name": "deos-prod",
   "private": true,
   "scripts": {
-    "test": "node tests/direction.test.cjs && node tests/test-recovery.test.cjs && node tests/direction-ui.test.cjs && node tests/test-recovery-ui.test.cjs && node tests/action-usability.test.cjs && node tests/safeguard.test.cjs && node tests/action-conflict.test.cjs"
+    "test": "node tests/direction.test.cjs && node tests/test-recovery.test.cjs && node tests/direction-ui.test.cjs && node tests/test-recovery-ui.test.cjs && node tests/action-usability.test.cjs && node tests/safeguard.test.cjs && node tests/action-conflict.test.cjs && node tests/jarvis.test.cjs && node tests/jarvis-prod-storage.test.cjs && node tests/jarvis-prod-ui.test.cjs"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.8",
