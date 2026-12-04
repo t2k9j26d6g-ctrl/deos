@@ -16,7 +16,7 @@ async function boot(saved){
  assert(!w.DeosTest);assert(!fs.readFileSync('index.html','utf8').includes('codir-test-runtime'));assert(w.DeosCodirBridge);assert(w.document.getElementById('brandVersion').textContent.includes('D31-PROD'));
  const originalProjects=w.localStorage.getItem('deos_projects'),scheduled=[];w.scheduleMultiDeviceWriteSync=n=>scheduled.push(n);
  w.setView('codirJarvis');assert(page().includes('sur cet appareil'));assert(!page().includes('Version TEST'));assert(!w.document.querySelector('[data-jarvis="prepare-copy"]'));
- fill('jDate','2026-12-03');fill('jCustom','Sujet de test synthétique');click('create');await until(()=>page().includes('Préparation enregistrée'));
+ fill('jTitle','Réunion de test');fill('jDate','2026-12-03');fill('jCustom','Sujet de test synthétique');click('create');await until(()=>page().includes('Préparation enregistrée'));
  let snapshot=w.DeosCodirBridge.read();assert.equal(snapshot.meetingPreparations.filter(x=>x.kind==='codir-jarvis').length,1);const initialCount=snapshot.actions.length;
  click('follow');fill('jNotes','Action : Action synthétique | Responsable : Pilote | Échéance : 2026-12-10\nDécision : Décision synthétique | Responsable : Pilote');click('save-notes');await until(()=>page().includes('Notes enregistrées'));
  click('preview');click('integrate');await until(()=>page().includes('Valide les éléments'));assert.equal(w.DeosCodirBridge.read().actions.length,initialCount);
