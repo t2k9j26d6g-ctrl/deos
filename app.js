@@ -17451,6 +17451,7 @@ function reportTBagPreparationAnalysis(source) {
     : `- Comparaison T-Bag / GPO non calculée : T-Bag ${reportScopeLabel(tbagPeriodType)} vs GPO ${reportScopeLabel(gpoPeriodType)}.`;
 
   return {
+    monthlyVolume: tbagPeriodType === "monthly" ? tbagVolume : "",
     text: `RÉFÉRENCE OFFICIELLE GPO
 - Productivité Préparation : ${perfHas(officialPrep) ? perfFmt(officialPrep) + " colis/h" : "À compléter"}
 - Périmètre : ${reportScopeLabel(gpoPeriodType)}
@@ -18124,7 +18125,7 @@ Périmètre heures GPO : Cumul à date (GPO). Les volumes sectoriels et les heur
 Poids des heures indirectes : ${reportFmtPercent1(indirectHoursShareAuto)}.
 
 DÉTAIL MENSUEL PAR SECTEUR — volume / heures directes / heures indirectes
-- Préparation : ${perfHas(source?.activity?.actual) ? Number(source.activity.actual).toLocaleString("fr-FR") + " colis totaux Z GEMED (hétérogènes + homogènes)" : "volume non disponible"} | Heures directes ${Number.isFinite(sectorMonthlyHours.preparation.direct) ? perfFmt(sectorMonthlyHours.preparation.direct) + " h" : "non disponibles"} | Heures indirectes ${Number.isFinite(sectorMonthlyHours.preparation.indirect) ? perfFmt(sectorMonthlyHours.preparation.indirect) + " h" : "non disponibles"}
+- Préparation : ${perfHas(source?.activity?.actual) ? Number(source.activity.actual).toLocaleString("fr-FR") + " colis totaux Z GEMED (hétérogènes + homogènes)" : Number.isFinite(tbagPrepAnalysis.monthlyVolume) ? perfFmt(tbagPrepAnalysis.monthlyVolume) + " colis Préparation (T-Bag mensuel)" : "volume non disponible"} | Heures directes ${Number.isFinite(sectorMonthlyHours.preparation.direct) ? perfFmt(sectorMonthlyHours.preparation.direct) + " h" : "non disponibles"} | Heures indirectes ${Number.isFinite(sectorMonthlyHours.preparation.indirect) ? perfFmt(sectorMonthlyHours.preparation.indirect) + " h" : "non disponibles"}
 - Réception : ${Number.isFinite(Number(uoReception)) ? Number(uoReception).toLocaleString("fr-FR") + " palettes" : "volume non disponible"} | Heures directes ${Number.isFinite(sectorMonthlyHours.reception.direct) ? perfFmt(sectorMonthlyHours.reception.direct) + " h" : "non disponibles"} | Heures indirectes ${Number.isFinite(sectorMonthlyHours.reception.indirect) ? perfFmt(sectorMonthlyHours.reception.indirect) + " h" : "non disponibles"}
 - Manutention : ${Number.isFinite(Number(uoManutention)) ? Number(uoManutention).toLocaleString("fr-FR") + " palettes" : "volume non disponible"} | Heures directes ${Number.isFinite(sectorMonthlyHours.manutention.direct) ? perfFmt(sectorMonthlyHours.manutention.direct) + " h" : "non disponibles"} | Heures indirectes ${Number.isFinite(sectorMonthlyHours.manutention.indirect) ? perfFmt(sectorMonthlyHours.manutention.indirect) + " h" : "non disponibles"}
 - Chargement : ${Number.isFinite(Number(uoChargement)) ? Number(uoChargement).toLocaleString("fr-FR") + " supports" : "volume non disponible"} | Heures directes ${Number.isFinite(sectorMonthlyHours.chargement.direct) ? perfFmt(sectorMonthlyHours.chargement.direct) + " h" : "non disponibles"} | Heures indirectes ${Number.isFinite(sectorMonthlyHours.chargement.indirect) ? perfFmt(sectorMonthlyHours.chargement.indirect) + " h" : "non disponibles"}
