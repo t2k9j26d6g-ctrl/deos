@@ -29922,6 +29922,9 @@ function getPerformanceSelectedPeriod() {
     return String(performanceDashboardFilters.period).trim();
   }
 
+  const latest = performanceAllRecords().slice().sort((a, b) => performancePeriodSortValue(b.period) - performancePeriodSortValue(a.period))[0];
+  if (latest?.period) return latest.period;
+
   const selected = typeof perfSelected === "function" ? perfSelected() : null;
   if (selected && Number(selected.month) >= 1 && Number(selected.month) <= 12 && Number(selected.year)) {
     return performancePeriodKey(selected);
@@ -29950,153 +29953,33 @@ function readPerformanceImportedSources() {
     { key: "GA_DETAIL", label: "GA détail agrégé" }
   ];
 
-  const selectedPeriod = getPerformanceSelectedPeriod();
-
-  // V5.30Q — l'état DEOS est prioritaire, complété par le localStorage en mode local.
-  const importsById = new Map();
-  const appendImports = list => ensureArray(list).forEach(item => {
-    if (!item || typeof item !== "object") return;
-    const key = String(item.id || `${item.sourceType || item.source || "source"}|${item.sourceFile || ""}|${item.importDate || ""}|${item.period || ""}`);
-    importsById.set(key, item);
-  });
-
-  appendImports(state.performance_imports);
-  try {
-    const raw = deosDataService.loadRaw("performance_imports", "");
-    appendImports(raw ? JSON.parse(raw) : []);
-  } catch (error) {
-    console.warn("[DEOS] Lecture deos_performance_imports impossible", error);
-  }
-  const imports = [...importsById.values()];
-
-  function normalizeSource(value) {
-    const source = String(value || "")
-      .trim()
-      .toUpperCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/[_-]+/g, " ")
-      .replace(/\s+/g, " ");
-
-    if (source.includes("GPO")) return "GPO";
-    if (source.includes("CGTAB")) return "CGTAB";
-    if (source.includes("Z GEMED")) return "Z_GEMED";
-    if (source.includes("SUIVI GA")) return "SUIVI_GA";
-    if (source.includes("T BAG") || source.includes("TBAG")) return "T_BAG";
-    if (source.includes("GA DETAIL")) return "GA_DETAIL";
-
-    return source;
+  const period = getPerformanceSelectedPeriod();
+  const counts = new Map();
+  function countSource(value) {
+    const source = performanceSourceKey(value);
+    const key = source === "GA_DETAIL_AGGREGATED" ? "GA_DETAIL" : source;
+    counts.set(key, (counts.get(key) || 0) + 1);
   }
 
-  function normalizePeriod(value, sourceFile = "") {
-    const text = String(value || "").trim();
-
-    let match = text.match(/\b(0[1-9]|1[0-2])\/(20\d{2})\b/);
-    if (match) return `${match[1]}/${match[2]}`;
-
-    match = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
-    if (match) return `${match[2]}/${match[1]}`;
-
-    // Fallback pour des noms tels que CGTAB 082026.xlsb
-    const file = String(sourceFile || "");
-    match = file.match(/\b(0[1-9]|1[0-2])(20\d{2})\b/);
-
-    if (match) return `${match[1]}/${match[2]}`;
-
-    return "";
+  const sourcesInRecords = new Set();
+  for (const row of performanceAllRecords()) {
+    if (row.period !== period || !perfHas(row.value)) continue;
+    countSource(row.source);
+  }
+  for (const key of counts.keys()) sourcesInRecords.add(key);
+  for (const row of performanceRowsForPeriod(period)) {
+    if (!perfHas(row.actual ?? row.value)) continue;
+    const source = performanceSourceKey(row.source || row.sourceType);
+    const key = source === "GA_DETAIL_AGGREGATED" ? "GA_DETAIL" : source;
+    if (!sourcesInRecords.has(key)) countSource(source);
   }
 
   return expectedSources.map(source => {
-    const candidates = imports.filter(item => {
-      const itemSource = normalizeSource(
-        item.sourceType ||
-        item.source ||
-        item.type ||
-        item.sourceName ||
-        ""
-      );
-
-      const itemPeriod = normalizePeriod(
-        item.period,
-        item.sourceFile
-      );
-
-      return (
-        itemSource === source.key &&
-        (!selectedPeriod || itemPeriod === selectedPeriod)
-      );
-    });
-
-    if (!candidates.length) {
-      return {
-        ...source,
-        found: false,
-        status: "missing",
-        details: ""
-      };
-    }
-
-    // Le plus récent en premier.
-    candidates.sort((a, b) => {
-      const parseFrenchDate = value => {
-        const m = String(value || "").match(
-          /(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2}):(\d{2})/
-        );
-
-        if (!m) return 0;
-
-        return new Date(
-          Number(m[3]),
-          Number(m[2]) - 1,
-          Number(m[1]),
-          Number(m[4]),
-          Number(m[5]),
-          Number(m[6])
-        ).getTime();
-      };
-
-      return parseFrenchDate(b.importDate) - parseFrenchDate(a.importDate);
-    });
-
-    const latest = candidates[0];
-
-    // Un import à 0 peut simplement signifier "déjà à jour".
-    const bestCount = Math.max(
-      ...candidates.map(item =>
-        Number(
-          item.detectedCount ||
-          item.importedCount ||
-          (Array.isArray(item.indicators) ? item.indicators.length : 0) ||
-          0
-        )
-      )
-    );
-
-    const valid = candidates.some(item =>
-      String(item.status || "").toLowerCase().includes("valid")
-    );
-
-    // Cas particulier : trace validée mais métadonnées KPI incomplètes.
-    const partial = valid && bestCount === 0;
-
-    const details = [];
-
-    if (selectedPeriod) details.push(selectedPeriod);
-
-    if (bestCount > 0) {
-      details.push(`${bestCount} KPI`);
-    }
-
-    if (latest.importDate) {
-      details.push(latest.importDate);
-    }
-
+    const count = counts.get(source.key) || 0;
     return {
       ...source,
-      found: valid && !partial,
-      partial,
-      status: partial ? "partial" : "ok",
-      details: details.join(" · ")
+      status: count ? "ok" : "missing",
+      details: count ? `${period} · ${count} KPI` : ""
     };
   });
 }
@@ -30113,8 +29996,6 @@ function renderPerformanceSourcesSummary() {
 
   const sources = readPerformanceImportedSources();
   const currentCount = sources.filter(s => s.status === "ok").length;
-  const partialCount = sources.filter(s => s.status === "partial").length;
-  const missingCount = sources.filter(s => s.status === "missing").length;
 
   const wrapper = document.createElement("div");
   wrapper.id = "performanceSourcesSummary";
@@ -30125,8 +30006,7 @@ function renderPerformanceSourcesSummary() {
   button.className = "perf-sources-summary-btn";
 
   button.textContent =
-    `Sources : ${currentCount}/${sources.length} à jour` +
-    (partialCount ? ` · ${partialCount} à vérifier` : "") +
+    `Sources : ${currentCount}/${sources.length} disponibles` +
     " ▾";
 
   const panel = document.createElement("div");
@@ -30141,13 +30021,11 @@ function renderPerformanceSourcesSummary() {
           <div class="perf-source-detail">
             ${source.status === "ok"
               ? (source.details || "Import disponible")
-              : source.status === "partial"
-                ? (source.details || "Import présent, métadonnées à vérifier")
-                : "Aucun import pour cette période"}
+              : "Aucun chiffre pour cette période"}
           </div>
         </div>
-        <div class="perf-source-status ${source.status === "ok" ? "ok" : source.status === "partial" ? "partial" : "missing"}">
-          ${source.status === "ok" ? "✓ À jour" : source.status === "partial" ? "⚠ À vérifier" : "○ Non importé"}
+        <div class="perf-source-status ${source.status === "ok" ? "ok" : "missing"}">
+          ${source.status === "ok" ? "✓ Données disponibles" : "○ Aucune donnée"}
         </div>
       </div>
     `).join("")}
