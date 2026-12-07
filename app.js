@@ -241,6 +241,26 @@ function logStorageOperation(scope, operation, key, startedAt, success, extra = 
   console.info(`[DEOS Storage] ${scope} ${operation} ${key} · ${success ? "ok" : "error"} · ${duration}ms${suffix}`);
 }
 
+const compressedPerformanceKeys = new Set(["deos_performance", "deos_performance_imports"]);
+const performanceCompressionPrefix = "deos:deflate:1:";
+
+function decodePerformanceStorage(value) {
+  if (!value?.startsWith(performanceCompressionPrefix)) return value;
+  const bytes = Uint8Array.from(atob(value.slice(performanceCompressionPrefix.length)), char => char.charCodeAt(0));
+  return window.fflate.strFromU8(window.fflate.inflateSync(bytes));
+}
+
+function encodePerformanceStorage(value) {
+  if (!window.fflate) return value;
+  const bytes = window.fflate.deflateSync(window.fflate.strToU8(value));
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  }
+  const encoded = performanceCompressionPrefix + btoa(binary);
+  return encoded.length < value.length ? encoded : value;
+}
+
 class BrowserStorageAdapter {
   constructor(storageArea, scopeLabel) {
     this.storageArea = storageArea;
@@ -250,7 +270,8 @@ class BrowserStorageAdapter {
   getRaw(key) {
     const startedAt = Date.now();
     try {
-      const value = this.storageArea.getItem(key);
+      const stored = this.storageArea.getItem(key);
+      const value = this.scopeLabel === "localStorage" && compressedPerformanceKeys.has(key) ? decodePerformanceStorage(stored) : stored;
       logStorageOperation(this.scopeLabel, "getRaw", key, startedAt, true, `size=${value ? value.length : 0}`);
       return value;
     } catch (error) {
@@ -263,7 +284,8 @@ class BrowserStorageAdapter {
     const startedAt = Date.now();
     const rawValue = String(value ?? "");
     try {
-      this.storageArea.setItem(key, rawValue);
+      const stored = this.scopeLabel === "localStorage" && compressedPerformanceKeys.has(key) ? encodePerformanceStorage(rawValue) : rawValue;
+      this.storageArea.setItem(key, stored);
       logStorageOperation(this.scopeLabel, "setRaw", key, startedAt, true, `size=${rawValue.length}`);
     } catch (error) {
       const code = looksLikeStorageQuotaError(error) ? "STORAGE_QUOTA_EXCEEDED" : "STORAGE_WRITE_FAILED";
@@ -13868,63 +13890,11 @@ function compactPerformanceImportPayload(item = {}) {
   });
 }
 
-function compactPerformanceImportHistoryForStorage(options = {}) {
-  const keepFullRecent = Math.max(0, Number(options.keepFullRecent ?? 2));
-  const maxHistory = Math.max(5, Number(options.maxHistory ?? 30));
-  const source = ensureArray(state.performance_imports)
-    .slice()
-    .sort((a, b) => String(b.importDate || "").localeCompare(String(a.importDate || "")))
-    .slice(0, maxHistory);
-  state.performance_imports = source.map((item, index) => {
-    const compact = compactPerformanceImportPayload(item);
-    if (index >= keepFullRecent) compact.indicators = [];
-    return compact;
-  });
-  persist("performance_imports");
-}
-
-function persistPerformanceImportHistoryResilient(newPayload = null) {
-  // Historique d'import = journal d'audit. Les données métier sont déjà dans state.performance.
-  // On conserve le détail des imports récents, puis uniquement les métadonnées des anciens imports.
-  if (newPayload) state.performance_imports.unshift(newPayload);
-  const attempts = [
-    { keepFullRecent: 2, maxHistory: 30 },
-    { keepFullRecent: 1, maxHistory: 20 },
-    { keepFullRecent: 0, maxHistory: 12 }
-  ];
-  let lastError = null;
-  for (const attempt of attempts) {
-    try {
-      compactPerformanceImportHistoryForStorage(attempt);
-      return true;
-    } catch (error) {
-      lastError = error;
-      const code = String(error?.code || "").toUpperCase();
-      const name = String(error?.name || error?.originalError?.name || "").toUpperCase();
-      if (!(code === "STORAGE_QUOTA_EXCEEDED" || name.includes("QUOTA"))) throw error;
-    }
-  }
-  // Ultime filet de sécurité : conserver uniquement le nouvel import en métadonnées.
-  if (newPayload) {
-    const minimal = compactPerformanceImportPayload(newPayload);
-    minimal.indicators = [];
-    state.performance_imports = [minimal];
-    try {
-      persist("performance_imports");
-      return true;
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  if (lastError) throw lastError;
-  return false;
-}
-
 function performanceImportQuotaMessage(error) {
   const code = String(error?.code || "").toUpperCase();
   const name = String(error?.name || error?.originalError?.name || "").toUpperCase();
   if (code === "STORAGE_QUOTA_EXCEEDED" || name.includes("QUOTA")) {
-    return "Le stockage local du navigateur est saturé malgré le nettoyage automatique de l’historique des imports. Fermez puis rouvrez DEOS et relancez l’import ; aucune suppression manuelle n’est normalement nécessaire.";
+    return "Le quota de stockage est atteint. L’import n’a pas été enregistré. Garde les fichiers sources et exporte une sauvegarde DEOS avant toute intervention.";
   }
   return error?.message || "La validation de l'import Performance a échoué.";
 }
@@ -13934,16 +13904,14 @@ function validatePerformanceImport() {
   const selectedRows = performanceImportWizard.preview.filter(row => row.selected && row.destinationPath && row.action !== "keep" && row.action !== "ignore");
   const importDate = new Date().toLocaleString("fr-FR");
   const previousPerformance = JSON.stringify(state.performance || []);
+  const previousImports = state.performance_imports;
+  let importSaved = false;
   const status = document.getElementById("piStatus")?.value || "validé";
   const validatedBy = document.getElementById("piValidatedBy")?.value?.trim() || "";
   const comments = document.getElementById("piComments")?.value?.trim() || "";
   performanceImportWizard.validationError = "";
 
   try {
-    // V5.21H : libère d'abord l'espace occupé par les anciennes copies redondantes
-    // (files / preview / conflicts) avant d'écrire le nouvel état Performance.
-    try { compactPerformanceImportHistoryForStorage({ keepFullRecent: 1, maxHistory: 20 }); } catch (_) {}
-
     const imported = applyPerformanceImportRows(selectedRows, first, importDate);
     persist("performance");
 
@@ -13968,11 +13936,16 @@ function validatePerformanceImport() {
     });
     const containsCgtab = performanceImportWizard.preview.some(row => /CGTAB/i.test(String(row.source || row.sourceType || "")));
     if (containsCgtab) payload.privacyAudit = performancePrivacyAuditForSensitiveData();
-    persistPerformanceImportHistoryResilient(payload);
-    addActivity("Performance", "Import de données", `${payload.status} · ${payload.sourceFile}`, payload.id);
+    state.performance_imports = [payload, ...previousImports];
+    persist("performance_imports");
+    importSaved = true;
+    try { addActivity("Performance", "Import de données", `${payload.status} · ${payload.sourceFile}`, payload.id); }
+    catch (error) { console.warn("[DEOS][Performance] Journal non enregistré", error); }
     performanceImportWizard = null;
     renderPerformance();
   } catch (error) {
+    if (importSaved) throw error;
+    state.performance_imports = previousImports;
     try {
       state.performance = JSON.parse(previousPerformance);
       persist("performance");
@@ -29989,7 +29962,7 @@ function readPerformanceImportedSources() {
 
   appendImports(state.performance_imports);
   try {
-    const raw = localStorage.getItem("deos_performance_imports");
+    const raw = deosDataService.loadRaw("performance_imports", "");
     appendImports(raw ? JSON.parse(raw) : []);
   } catch (error) {
     console.warn("[DEOS] Lecture deos_performance_imports impossible", error);
