@@ -11891,7 +11891,8 @@ function getPreferredPerformanceValue(metricKey, period) {
   let selected = metricKey === "hours.indirect" ? performanceResolveGpoIndirectHours(period, periodRecord, importRows) : null;
   for (const sourceKey of priority) {
     if (selected) break;
-    selected = candidates.find(candidate => candidate.source === sourceKey && perfHas(candidate.value));
+    const eligible = candidates.filter(candidate => candidate.source === sourceKey && perfHas(candidate.value));
+    selected = sourceKey === "GPO" ? eligible.find(candidate => candidate.persistedCanonical) || eligible[0] : eligible[0];
     if (selected) break;
   }
   if (!selected && !priority.length) selected = candidates.find(candidate => perfHas(candidate.value)) || null;
@@ -13790,8 +13791,8 @@ function performanceImportPeriodSelector() {
   if (!needsPeriod) return "";
   const years = [new Date().getFullYear() - 1, new Date().getFullYear(), new Date().getFullYear() + 1];
   const months = ["01 - Janvier", "02 - Février", "03 - Mars", "04 - Avril", "05 - Mai", "06 - Juin", "07 - Juillet", "08 - Août", "09 - Septembre", "10 - Octobre", "11 - Novembre", "12 - Décembre"];
-  const selectedMonth = performanceImportWizard.manualMonth || "06";
-  const selectedYear = performanceImportWizard.manualYear || String(new Date().getFullYear());
+  const selectedMonth = performanceImportWizard.manualMonth || String(perfSelected()?.month || new Date().getMonth() + 1).padStart(2, "0");
+  const selectedYear = performanceImportWizard.manualYear || String(perfSelected()?.year || new Date().getFullYear());
   return `<div class="item alert-orange"><strong>Période à confirmer</strong><span class="muted">Les KPI restent visibles. Sélectionner le mois et l'année avant validation si la période n'a pas été détectée automatiquement.</span><div class="row-actions"><select id="piManualMonth" onchange="setPendingImportPeriod()">${months.map(m => `<option value="${m.slice(0, 2)}" ${m.startsWith(selectedMonth) ? "selected" : ""}>${m}</option>`).join("")}</select><select id="piManualYear" onchange="setPendingImportPeriod()">${years.map(y => `<option value="${y}" ${String(y) === String(selectedYear) ? "selected" : ""}>${y}</option>`).join("")}</select><button class="secondary" onclick="setPendingImportPeriod()">Appliquer la période</button></div></div>`;
 }
 
@@ -13809,7 +13810,12 @@ function setPendingImportPeriod() {
   performanceImportWizard.manualMonth = month;
   performanceImportWizard.manualYear = year;
   performanceImportWizard.files.forEach(file => {
-    file.detectedIndicators = ensureArray(file.detectedIndicators).map(row => (!row.period || row.period === IMPORT_PERIOD_PENDING) ? { ...row, period } : row);
+    if (file.pendingGpoPages) {
+      file.detectedIndicators = extractGpoIndicators(file.pendingGpoPages, period);
+      delete file.pendingGpoPages;
+    } else {
+      file.detectedIndicators = ensureArray(file.detectedIndicators).map(row => (!row.period || row.period === IMPORT_PERIOD_PENDING) ? { ...row, period } : row);
+    }
     file.period = file.period && file.period !== IMPORT_PERIOD_PENDING ? file.period : period;
     file.periods = ensureArray(file.periods).map(p => p === IMPORT_PERIOD_PENDING ? period : p);
     if (!file.periods.length) file.periods = [period];
@@ -14134,6 +14140,7 @@ async function analyzeGpoPdfFile(file, detected) {
     selectedPeriods: [period],
     sheets: scoped.pages.map(p => `page ${p.page}`).slice(0, 6),
     detectedIndicators: indicators,
+    pendingGpoPages: detectedPeriod ? undefined : scoped.pages,
     message: `${indicators.length} KPI GPO extrait(s) après isolement strict Saint-Gilles / FRY8MC · pages ${scoped.startPage} à ${scoped.endPage} sur ${pages.length} page(s).`
   };
 }
