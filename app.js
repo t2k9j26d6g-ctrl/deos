@@ -14461,6 +14461,11 @@ function extractGpoIndicators(pages, period) {
     impact_indirect_chargement: { metricKey: "gpo.impact_indirect_chargement", label: "Passage heures indirectes Chargement vs budget", targetId: "gpo.impact_indirect_chargement", category: "Heures", unit: "h" },
     impact_indirect_structure: { metricKey: "gpo.impact_indirect_structure", label: "Passage heures indirectes Structure vs budget", targetId: "gpo.impact_indirect_structure", category: "Heures", unit: "h" }
   };
+  for (const population of ["cdi", "ett", "cdd"]) {
+    gpoMetrics[`productivity_preparation_${population}`] = { metricKey: `gpo.preparation.productivity.${population}`, label: `Productivité directe Préparation ${population.toUpperCase()}`, targetId: "complementary.generic", category: "Productivité", unit: "colis/h" };
+  }
+  gpoMetrics.absence_hours_at = { metricKey: "gpo.absence.hours.at", label: "Heures d’absence AT", targetId: "complementary.generic", category: "Absentéisme", unit: "h" };
+  gpoMetrics.absence_hours_maladie = { metricKey: "gpo.absence.hours.maladie", label: "Heures d’absence maladie", targetId: "complementary.generic", category: "Absentéisme", unit: "h" };
   const pushMetric = (page, metricId, values, confidence = "moyenne", layoutBased = false) => {
     const metric = gpoMetrics[metricId];
     const check = gpoMetricConfidence(metric?.metricKey || metricId, values, layoutBased);
@@ -14480,8 +14485,31 @@ function extractGpoIndicators(pages, period) {
     Object.entries(textImpacts).forEach(([key, values]) => {
       if (!layout[key] || layout[key].actual === "" || layout[key].actual === null || layout[key].actual === undefined) layout[key] = values;
     });
-    if (/Passage IPO total/i.test(text)) pushMetric(page, "ipo_total", extractGpoIpoValues(extractGpoSection(text, "Passage\\s+IPO\\s+total", 1800)), "élevée");
-    if (/Passage IPO Variable/i.test(text)) pushMetric(page, "ipo_variable", extractGpoIpoValues(extractGpoSection(text, "Passage\\s+IPO\\s+Variable", 1800)), "élevée");
+    if (/Passage IPO total/i.test(text)) pushMetric(page, "ipo_total", extractGpoIpoChartValues(page), "élevée", true);
+    if (/Passage IPO Variable/i.test(text)) pushMetric(page, "ipo_variable", extractGpoIpoChartValues(page), "élevée", true);
+    // The November chart labels have the same horizontal slots across the four series.
+    if (period.startsWith("11/") && /PR[ÉE]PARATION\s*\(\s*2\s*\/\s*2\s*\)/i.test(text)) {
+      const series = [
+        ["productivity_preparation", [602, 614, 626], 245, 293],
+        ["productivity_preparation_cdi", [601, 613, 626], 342, 389],
+        ["productivity_preparation_ett", [598, 611, 623], 424, 470],
+        ["productivity_preparation_cdd", [600, 614, 624], 507, 555]
+      ];
+      for (const [id, slots, top, bottom] of series) {
+        const [historical, budget, actual] = slots.map(x => gpoChartColumnValue(page, x, top, bottom, /^\d{2,3}[,.]\d$/));
+        const length = rows.length;
+        pushMetric(page, id, { historical, budget, actual }, "élevée", true);
+        if (rows.length > length) rows.unshift(rows.pop());
+      }
+    }
+    if (period.startsWith("11/") && /Absent[ée]isme/i.test(text)) {
+      if (/Évolution\s+AT|Evolution\s+AT/i.test(text)) {
+        pushMetric(page, "absence_hours_at", { actual: gpoChartColumnValue(page, 599, 320, 405, /^\d[ \u00a0\u202f]\d{3}$/) }, "élevée", true);
+      }
+      if (/Évolution\s+Maladie|Evolution\s+Maladie/i.test(text)) {
+        pushMetric(page, "absence_hours_maladie", { actual: gpoChartColumnValue(page, 599, 320, 405, /^\d[ \u00a0\u202f]\d{3}$/) }, "élevée", true);
+      }
+    }
     if (/Performance mensuelle/i.test(text)) {
       pushMetric(page, "productivity_preparation", layout.productivity_preparation || extractGpoTripleAround(extractGpoSection(text, "PRÉPARATION|PREPARATION", 180), "PRÉPARATION|PREPARATION", { preferDecimal: true }), "moyenne", Boolean(layout.productivity_preparation));
       pushMetric(page, "productivity_reception", layout.productivity_reception || extractGpoTripleAround(extractGpoSection(text, "RÉCEPTION|RECEPTION", 180), "RÉCEPTION|RECEPTION", { preferDecimal: true }), "moyenne", Boolean(layout.productivity_reception));
@@ -14566,28 +14594,24 @@ function gpoNumbers(text) {
   return values;
 }
 
-function extractGpoIpoValues(text) {
-  // Structure réelle du GPO :
-  // Budget : valeur AVANT "IPO BUDGET"
-  // Historique : valeur APRÈS "IPO HISTO"
-  // Réalisé : valeur APRÈS "IPO RÉALISÉ"
+function gpoChartColumnValue(page, x, top, bottom, pattern) {
+  const sx = Number(page.width) / 841.92, sy = Number(page.height) / 595.32;
+  if (!(sx > 0 && sy > 0)) return "";
+  const items = ensureArray(page.layoutItems).filter(item =>
+    Math.abs(item.x / sx - x) <= 5 && item.yTop / sy >= top && item.yTop / sy <= bottom && pattern.test(item.text));
+  return items.length === 1 ? Number(items[0].text.replace(/\s/g, "").replace(",", ".")) : "";
+}
 
-  const bBefore = matchNumberBefore(text, /IPO\s*BUDGET/i);
-  const b = bBefore !== ""
-    ? bBefore
-    : matchNumberAfter(text, /IPO\s*BUDGET/i);
-
-  const hAfter = matchNumberAfter(text, /IPO\s*HISTO/i);
-  const h = hAfter !== ""
-    ? hAfter
-    : matchNumberBefore(text, /IPO\s*HISTO/i);
-
-  const rAfter = matchNumberAfter(text, /IPO\s*R[ÉE]ALIS[ÉE]/i);
-  const r = rAfter !== ""
-    ? rAfter
-    : matchNumberBefore(text, /IPO\s*R[ÉE]ALIS[ÉE]/i);
-
-  return { historical: h, budget: b, actual: r };
+function extractGpoIpoChartValues(page) {
+  const scaleX = Number(page.width) / 841.92;
+  const scaleY = Number(page.height) / 595.32;
+  if (!(scaleX > 0 && scaleY > 0)) return {};
+  return Object.fromEntries([["budget", 113], ["actual", 414], ["historical", 716]].map(([key, x]) => {
+    const candidates = ensureArray(page.layoutItems).filter(item =>
+      Math.abs(item.x / scaleX - x) < 12 && item.yTop / scaleY > 170 && item.yTop / scaleY < 265 &&
+      /^\d{2,3}[,.]\d$/.test(item.text));
+    return [key, candidates.length === 1 ? Number(candidates[0].text.replace(",", ".")) : ""];
+  }));
 }
 
 function extractGpoTripleNear(text, labelPattern) {
@@ -17452,11 +17476,7 @@ function reportTBagPreparationAnalysis(source) {
 
   return {
     monthlyVolume: tbagPeriodType === "monthly" ? tbagVolume : "",
-    text: `RÉFÉRENCE OFFICIELLE GPO
-- Productivité Préparation : ${perfHas(officialPrep) ? perfFmt(officialPrep) + " colis/h" : "À compléter"}
-- Périmètre : ${reportScopeLabel(gpoPeriodType)}
-
-ANALYSE T-BAG — AGRÉGÉE
+    text: `ANALYSE T-BAG — AGRÉGÉE
 - Périmètre : ${reportScopeLabel(tbagPeriodType)}
 - CDI : productivité ${fmtProductivity(cdiProductivity)} | volume ${fmt(cdi.volume, "colis")} | heures ${fmt(cdi.hours, "h")} | part des heures ${reportPercentShare(cdiHours, referenceHours)}
 - ETT : productivité ${fmtProductivity(ettProductivity)} | volume ${fmt(ett.volume, "colis")} | heures ${fmt(ett.hours, "h")} | part des heures ${reportPercentShare(ettHours, referenceHours)}
@@ -17567,10 +17587,10 @@ function reportTBagPopulationGapAnalysis(source) {
 
   const cdi = population("CDI"), ett = population("ETT"), cdd = population("CDD");
   const rows = [cdi, ett, cdd].filter(item => Number.isFinite(item.productivity));
-  if (rows.length < 2) return "Écarts de productivité par population : À compléter";
+  if (!rows.length) return "Productivité par population : À compléter";
 
   const fmt = n => n.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-  const lines = [];
+  const lines = rows.map(row => `- ${row.code} : ${fmt(row.productivity)} colis/h mesurés`);
   if (Number.isFinite(cdi.productivity) && Number.isFinite(ett.productivity)) lines.push(`- CDI vs ETT : ${cdi.productivity >= ett.productivity ? "+" : ""}${fmt(cdi.productivity - ett.productivity)} colis/h`);
   if (Number.isFinite(cdi.productivity) && Number.isFinite(cdd.productivity)) lines.push(`- CDI vs CDD : ${cdi.productivity >= cdd.productivity ? "+" : ""}${fmt(cdi.productivity - cdd.productivity)} colis/h`);
   if (Number.isFinite(ett.productivity) && Number.isFinite(cdd.productivity)) lines.push(`- ETT vs CDD : ${ett.productivity >= cdd.productivity ? "+" : ""}${fmt(ett.productivity - cdd.productivity)} colis/h`);
@@ -17929,6 +17949,39 @@ function reportPerformanceHighlights(source) {
     }).join("\n");
 }
 
+function reportZGemedYtdVolume(source) {
+  const year = Number(source.year), month = Number(source.month);
+  const def = performanceSummaryMetricDefinitions.find(item => item.metricKey === "activity.colis_total");
+  if (!def || !Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return "Période YTD indisponible.";
+  const monthly = Array.from({ length: month }, (_, index) => {
+    const period = `${String(index + 1).padStart(2, "0")}/${year}`;
+    const candidates = performanceMetricCandidates(def, period, getPerformanceByPeriod(period), performanceRowsForPeriod(period));
+    return candidates.find(row => row.source === "Z_GEMED" && row.periodType === "monthly" && perfHas(row.value));
+  });
+  const total = field => monthly.every(row => perfHas(row?.[field]) && Number.isFinite(Number(row[field])))
+    ? monthly.reduce((sum, row) => sum + Number(row[field]), 0) : null;
+  const cumulative = ensureArray(source.complementaryKpis).find(row =>
+    performanceSourceKey(row.source) === "Z_GEMED" && row.periodType === "cumulative" &&
+    ["activity.colis_totaux_prepares", "activity.colis_total"].includes(row.metricKey) && perfHas(row.actual ?? row.value));
+  const cumulativeValue = value => perfHas(value) && Number.isFinite(Number(value)) ? Number(value) : null;
+  const actual = cumulative ? cumulativeValue(cumulative.actual ?? cumulative.value) : total("value");
+  const budget = cumulative ? cumulativeValue(cumulative.budget) : total("budget");
+  const history = cumulative ? cumulativeValue(cumulative.historical) : total("historical");
+  const coverage = cumulative ? "cumul fourni dans le Z GEMED" : `${monthly.filter(Boolean).length}/${month} mois disponibles`;
+  const fmt = value => value === null ? "cumul indisponible" : Number(value.toFixed(2)).toLocaleString("fr-FR") + " colis";
+  return `COLIS TOTAUX CUMULÉS DEPUIS JANVIER · Z GEMED (${coverage})\n- Réel : ${fmt(actual)} | Budget : ${fmt(budget)} | Historique : ${fmt(history)}\n- Écart budget : ${fmt(actual === null || budget === null ? null : actual - budget)} | Écart historique : ${fmt(actual === null || history === null ? null : actual - history)}`;
+}
+
+function reportAbsenceHours(source) {
+  const rows = [["Total", source.absenteeism?.total], ...Object.entries(source.absenteeism?.details || {})];
+  return rows.filter(([, row]) => perfHas(row?.actual) || perfHas(row?.hours)).map(([label, row]) => {
+    const key = ({ Maladie: "gpo.absence.hours.maladie", "Accidents du travail": "gpo.absence.hours.at" })[label];
+    const imported = key ? reportComplementaryActualByKeys(source, [key]) : "";
+    const hours = perfHas(row.hours) ? Number(row.hours) : perfHas(imported) ? Number(imported) : NaN;
+    return `- ${label} : ${perfHas(row.actual) ? perfFmt(row.actual) + " %" : "taux indisponible"} | ${Number.isFinite(hours) ? perfFmt(hours) + " h · " + perfFmt(hours / 151) + " ETP mensuels équivalents" : "heures et ETP indisponibles"}`;
+  }).join("\n");
+}
+
 function reportPerformanceMonthlySections(source, ctx, actions, decisions, documents) {
   const periodKey = performancePeriodKey(source) || canonicalPerformancePeriod(sourceTypePeriod(source)) || "";
   const directionRows = periodKey ? performanceSummaryBuildRows(periodKey) : [];
@@ -18013,6 +18066,12 @@ function reportPerformanceMonthlySections(source, ctx, actions, decisions, docum
   const tbagPrepAnalysis = reportTBagPreparationAnalysis(source);
   const tbagBannerAnalysis = reportTBagBannerAnalysis(source);
   const tbagPopulationGapAnalysis = reportTBagPopulationGapAnalysis(source);
+  const gpoPreparationPopulations = ["CDI", "ETT", "CDD"].map(pop => {
+    const metric = reportComplementaryMetric(source, `gpo.preparation.productivity.${pop.toLowerCase()}`);
+    const value = reportMetricActual(metric);
+    const ref = field => perfHas(metric?.[field]) && Number(metric[field]) > 0 ? perfFmt(metric[field]) + " colis/h" : "indisponible";
+    return `- ${pop} · GPO : ${Number.isFinite(value) ? perfFmt(value) + " colis/h" : "indisponible"} | Budget ${ref("budget")} | Historique ${ref("historical")}`;
+  }).join("\n");
   const prepVolumeReconciliation = reportPreparationVolumeReconciliation(source);
 
   const resultOpMetric = reportComplementaryMetric(source, "economy.resultat_operationnel");
@@ -18152,6 +18211,11 @@ ${metricLine("Heures indirectes", source.hours?.indirect, "h", "hours.indirect")
 Périmètre heures GPO : Cumul à date (GPO). Les volumes sectoriels et les heures par centre de coûts présentés ci-dessous restent mensuels. Les Budget / Historique des heures indirectes sont repris via le résolveur de source GPO.
 Poids des heures indirectes : ${reportFmtPercent1(indirectHoursShareAuto)}.
 
+COLIS PRÉPARÉS · Z GEMED
+- Hétérogènes : ${performanceSummaryFormatValue(reportComplementaryActualByKeys(source, ["activity.colis_heterogenes_prepares"]), "colis")}
+- Homogènes : ${performanceSummaryFormatValue(reportComplementaryActualByKeys(source, ["activity.colis_homogenes_prepares"]), "colis")}
+- Total : ${performanceSummaryFormatValue(source?.activity?.actual, "colis")}
+
 DÉTAIL MENSUEL PAR SECTEUR — volume / heures directes / heures indirectes
 - Préparation : ${perfHas(source?.activity?.actual) ? Number(source.activity.actual).toLocaleString("fr-FR") + " colis totaux Z GEMED (hétérogènes + homogènes)" : Number.isFinite(tbagPrepAnalysis.monthlyVolume) ? perfFmt(tbagPrepAnalysis.monthlyVolume) + " colis Préparation (T-Bag mensuel)" : "volume non disponible"} | Heures directes ${Number.isFinite(sectorMonthlyHours.preparation.direct) ? perfFmt(sectorMonthlyHours.preparation.direct) + " h" : "non disponibles"} | Heures indirectes ${Number.isFinite(sectorMonthlyHours.preparation.indirect) ? perfFmt(sectorMonthlyHours.preparation.indirect) + " h" : "non disponibles"}
 - Réception : ${Number.isFinite(Number(uoReception)) ? Number(uoReception).toLocaleString("fr-FR") + " palettes" : "volume non disponible"} | Heures directes ${Number.isFinite(sectorMonthlyHours.reception.direct) ? perfFmt(sectorMonthlyHours.reception.direct) + " h" : "non disponibles"} | Heures indirectes ${Number.isFinite(sectorMonthlyHours.reception.indirect) ? perfFmt(sectorMonthlyHours.reception.indirect) + " h" : "non disponibles"}
@@ -18174,15 +18238,15 @@ Lecture hebdomadaire / rupture de tendance : voir section 10 et compléter uniqu
     },
     {
       title: "7. Leviers opérationnels Préparation",
-      body: `ANALYSES AUTOMATIQUES DISPONIBLES\n${tbagBannerAnalysis.text}\n\n${tbagPopulationGapAnalysis}\n\n${reportTBagBudgetHoursImpact(source)}\n\nDONNÉES ENCORE NON DISPONIBLES DANS LES SOURCES IMPORTÉES\n- Écart matin / après-midi : Donnée source non disponible\n- Démarrage de poste / second tour : Donnée source non disponible\n- Qualification explicite mono / multiclient : Donnée source non disponible\n- Colis / ligne et complexité : Donnée source non disponible\n- Manquants premier tour / rattrapage : Donnée source non disponible\n- Implantation / distances / typologie articles : Donnée source non disponible\n- Répartition CDI / ETT / CDD par équipe : Donnée source non disponible\n\nRÈGLE D'ANALYSE\nNe pas transformer une association en causalité. Une répartition par bannière ou un écart entre populations constitue un constat descriptif, pas une preuve de causalité.`
+      body: `ANALYSES AUTOMATIQUES DISPONIBLES\n${tbagBannerAnalysis.text}\n\n${tbagPopulationGapAnalysis}\n\nPRODUCTIVITÉS DIRECTES PAR POPULATION · GPO\n${gpoPreparationPopulations}\n\n${reportTBagBudgetHoursImpact(source)}\n\nDONNÉES ENCORE NON DISPONIBLES DANS LES SOURCES IMPORTÉES\n- Écart matin / après-midi : Donnée source non disponible\n- Démarrage de poste / second tour : Donnée source non disponible\n- Qualification explicite mono / multiclient : Donnée source non disponible\n- Colis / ligne et complexité : Donnée source non disponible\n- Manquants premier tour / rattrapage : Donnée source non disponible\n- Implantation / distances / typologie articles : Donnée source non disponible\n- Répartition CDI / ETT / CDD par équipe : Donnée source non disponible\n\nRÈGLE D'ANALYSE\nNe pas transformer une association en causalité. Une répartition par bannière ou un écart entre populations constitue un constat descriptif, pas une preuve de causalité.`
     },
     {
       title: "8. Absentéisme, sécurité et présentéisme",
-      body: `Absentéisme total : ${fmtRow(rowByKey("absenteeism.total"))}\nMaladie : ${perfHas(source.absenteeism?.details?.["Maladie"]?.actual) ? perfFmt(source.absenteeism.details["Maladie"].actual) + " %" : "Donnée source non disponible"}\nAccidents du travail : ${perfHas(source.absenteeism?.details?.["Accidents du travail"]?.actual) ? perfFmt(source.absenteeism.details["Accidents du travail"].actual) + " %" : "Donnée source non disponible"}\nFormation : ${perfHas(source.absenteeism?.details?.["Formation"]?.actual) ? perfFmt(source.absenteeism.details["Formation"].actual) + " %" : "Donnée source non disponible"}\nAutres absences : ${perfHas(source.absenteeism?.details?.["Autres absences"]?.actual) ? perfFmt(source.absenteeism.details["Autres absences"].actual) + " %" : "Donnée source non disponible"}\n\nÀ préparer : analyse des causes AT, secteurs concernés, récurrence, actions de prévention, impact opérationnel de l'absentéisme et évolution vs mois précédent / historique.`
+      body: `Lecture : distinguer les congés planifiés et la grève du suivi de la maladie et des accidents du travail. Examiner les congés sur l’année. Pour convertir en heures, utiliser les heures théoriques du même périmètre et de la même période. ETP mensuels équivalents = heures d’absence / 151.\n${reportAbsenceHours(source)}\n\nAbsentéisme total : ${fmtRow(rowByKey("absenteeism.total"))}\nMaladie : ${perfHas(source.absenteeism?.details?.["Maladie"]?.actual) ? perfFmt(source.absenteeism.details["Maladie"].actual) + " %" : "Donnée source non disponible"}\nAccidents du travail : ${perfHas(source.absenteeism?.details?.["Accidents du travail"]?.actual) ? perfFmt(source.absenteeism.details["Accidents du travail"].actual) + " %" : "Donnée source non disponible"}\nFormation : ${perfHas(source.absenteeism?.details?.["Formation"]?.actual) ? perfFmt(source.absenteeism.details["Formation"].actual) + " %" : "Donnée source non disponible"}\nAutres absences : ${perfHas(source.absenteeism?.details?.["Autres absences"]?.actual) ? perfFmt(source.absenteeism.details["Autres absences"].actual) + " %" : "Donnée source non disponible"}\n\nÀ préparer : analyse des causes AT, secteurs concernés, récurrence, actions de prévention, impact opérationnel de l'absentéisme et évolution vs mois précédent / historique.`
     },
     {
       title: "9. Économie, qualité et coûts unitaires",
-      body: `Coût colis total : ${fmtRow(rowByKey("economy.cout_total_par_colis"))}\nCoût colis exploitation (Exploit) : ${fmtRow(rowByKey("economy.cout_exploitation_par_colis"))}\nCoût fixe par colis : ${fmtRow(rowByKey("economy.cout_fixe_par_colis"))}\nGains & Pertes : Réel ${Number.isFinite(qualityTotalActual) ? perfFmt(qualityTotalActual) : "Donnée source non disponible"} | Budget ${Number.isFinite(qualityTotalBudget) ? perfFmt(qualityTotalBudget) : "Donnée source non disponible"} | Historique ${Number.isFinite(qualityTotalHistorical) ? perfFmt(qualityTotalHistorical) : "Donnée source non disponible"}${(!Number.isFinite(qualityTotalActual) || !Number.isFinite(qualityTotalBudget)) ? " — comparaison non évaluable" : ""}\nRésultat opérationnel (Z GEMED mensuel) : ${reportMetricTriplet(resultOpMetric, "k€")}\nEBIT (Z GEMED mensuel) : ${reportMetricTriplet(ebitMetric, "k€")}\nDémarque marchandises (Z GEMED mensuel) : ${reportMetricTriplet(demarqueMetric, "k€")}\n\nPareto à préparer : litiges, casse, non-livrés, périmés, contrôle stock, dons et autres postes significatifs.\n\nLecture attendue : chiffrer l'écart mensuel et cumul, identifier les 2 ou 3 postes expliquant l'essentiel de la dérive et rattacher chaque poste à un responsable / plan d'action.`
+      body: `Résultat opérationnel : solde des produits et charges d’exploitation selon le périmètre du reporting financier. Vérifier le périmètre et l’unité dans la source.\n\nCoût colis total : ${fmtRow(rowByKey("economy.cout_total_par_colis"))}\nCoût colis exploitation (Exploit) : ${fmtRow(rowByKey("economy.cout_exploitation_par_colis"))}\nCoût fixe par colis : ${fmtRow(rowByKey("economy.cout_fixe_par_colis"))}\nGains & Pertes : Réel ${Number.isFinite(qualityTotalActual) ? perfFmt(qualityTotalActual) : "Donnée source non disponible"} | Budget ${Number.isFinite(qualityTotalBudget) ? perfFmt(qualityTotalBudget) : "Donnée source non disponible"} | Historique ${Number.isFinite(qualityTotalHistorical) ? perfFmt(qualityTotalHistorical) : "Donnée source non disponible"}${(!Number.isFinite(qualityTotalActual) || !Number.isFinite(qualityTotalBudget)) ? " — comparaison non évaluable" : ""}\nRésultat opérationnel (Z GEMED mensuel) : ${reportMetricTriplet(resultOpMetric, "k€")}\nEBIT (Z GEMED mensuel) : ${reportMetricTriplet(ebitMetric, "k€")}\nDémarque marchandises (Z GEMED mensuel) : ${reportMetricTriplet(demarqueMetric, "k€")}\n\nPareto à préparer : litiges, casse, non-livrés, périmés, contrôle stock, dons et autres postes significatifs.\n\nLecture attendue : chiffrer l'écart mensuel et cumul, identifier les 2 ou 3 postes expliquant l'essentiel de la dérive et rattacher chaque poste à un responsable / plan d'action.`
     },
     {
       title: "10. Historique, profondeur de données et projection",
@@ -18199,8 +18263,9 @@ LECTURE OPÉRATIONNELLE COMPLÉMENTAIRE
 RUPTURES / TENDANCES MULTI-PÉRIODES
 ${multiPeriodTrendSummary}
 
+${reportZGemedYtdVolume(source)}
+
 PROJECTION — À PRÉPARER
-- cumul YTD vs budget / historique ;
 - projection fin d'année ;
 - principaux risques M+1 ;
 - hypothèses de volume, effectif, absentéisme, ETT et opérations commerciales.
@@ -18209,7 +18274,7 @@ Ces éléments prospectifs ne sont pas inventés par DEOS : ils doivent être re
     },
     {
       title: "11. Priorités et plan d'actions",
-      body: `Plan d'actions DEOS lié à la période :\n${actions}\n\nÀ structurer pour la revue :\n- Priorité 1 : sujet / action immédiate / responsable / échéance / KPI attendu\n- Priorité 2 : sujet / action immédiate / responsable / échéance / KPI attendu\n- Priorité 3 : sujet / action immédiate / responsable / échéance / KPI attendu\n- Priorité 4 : sujet / action immédiate / responsable / échéance / KPI attendu\n- Priorité 5 : sujet / action immédiate / responsable / échéance / KPI attendu`
+      body: `Plan d'actions DEOS lié à la période :\n${actions}\n\nPropositions modifiables avant impression :\n- Productivité Préparation · Pilote proposé : REX Préparation · Sous 10 jours ouvrés après la RdP, rapprocher volumes, heures et cadence par population sur quatre semaines. Livrable : un tableau vérifié et les deux causes prioritaires à tester.\n- Heures indirectes · Pilote proposé : REX Exploitation · Avant la prochaine RdP, produire un Pareto des écarts d’heures par métier et vérifier les imputations des trois premiers contributeurs. Livrable : trois écarts documentés et une décision pour chacun.\n- Absentéisme · Pilote proposé : RH · Pour la prochaine RdP, présenter les heures et ETP mensuels maladie et AT face à N-1, avec la grève et les congés sur des lignes dédiées.`
     },
     {
       title: "12. Décisions et arbitrages attendus",
@@ -18592,6 +18657,7 @@ function reportPreviewStep() {
       <button class="secondary" onclick="addReportSection()">+ Section</button>
       <button class="secondary" onclick="copyReportText()">Copier</button>
       <button class="secondary" onclick="printReportText()">Imprimer</button>
+      ${isMonthlyRdp ? `<button class="secondary" onclick="saveGeneratedReport('Brouillon')">Enregistrer la RdP dans Documents</button>` : ""}
       <button class="action" onclick="setReportStep(5)">Continuer</button>
     </div>
     <div class="card report-transform" style="margin-top:14px">
@@ -18691,7 +18757,7 @@ function rdpPrintStatusClass(status = "") {
 function rdpPrintMetricTable(lines = []) {
   const rows = lines.map(rdpPrintParseMetricLine).filter(Boolean);
   if (!rows.length) return "";
-  return `<div class="rdp-table-wrap"><table class="rdp-table"><thead><tr><th>Indicateur</th><th>Réalisé</th><th>Budget</th><th>Historique</th><th>Écart</th><th>Statut</th></tr></thead><tbody>${rows.map(row => `<tr><td class="rdp-row-label">${esc(row.label)}</td><td>${esc(row.actual || "—")}</td><td>${esc(row.budget || "—")}</td><td>${esc(row.historical || "—")}</td><td>${esc(row.gap || "—")}</td><td>${row.status ? `<span class="rdp-status ${rdpPrintStatusClass(row.status)}">${esc(row.status)}</span>` : "—"}</td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="rdp-table-wrap"><table class="rdp-table"><thead><tr><th>Indicateur</th><th style="background:#dbeafe;color:#1e3a8a">Réalisé</th><th style="background:#dcfce7;color:#14532d">Budget</th><th style="background:#fef3c7;color:#78350f">Historique</th><th>Écart</th><th>Statut</th></tr></thead><tbody>${rows.map(row => `<tr><td class="rdp-row-label">${esc(row.label)}</td><td style="background:#eff6ff">${esc(row.actual || "—")}</td><td style="background:#f0fdf4">${esc(row.budget || "—")}</td><td style="background:#fffbeb">${esc(row.historical || "—")}</td><td>${esc(row.gap || "—")}</td><td>${row.status ? `<span class="rdp-status ${rdpPrintStatusClass(row.status)}">${esc(row.status)}</span>` : "—"}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function rdpPrintKeyValueGrid(lines = []) {
