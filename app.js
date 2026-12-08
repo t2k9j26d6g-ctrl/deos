@@ -14420,10 +14420,14 @@ function extractGpoSaintGillesLayout(page) {
   }
   if (/TAUX\s+D.?ABSENCE|Absentéisme|Absenteisme/i.test(text)) {
     out.absenteeism_total = gpoLayoutTriple(page, [[672, 127], [673, 173], [672, 224]], { xTolerance: 24, yTolerance: 14, min: 0, max: 100 });
-    out.absenteeism_conges = gpoLayoutTriple(page, [[108, 173], [136, 173], [163, 173]], { xTolerance: 22, yTolerance: 12, min: 0, max: 100 });
+    const chartRates = slots => {
+      const [historical, budget, actual] = slots.map(x => gpoChartColumnValue(page, x, 225, 292, /^\d{1,2}[,.]\d\s*%$/));
+      return { historical, budget, actual };
+    };
+    out.absenteeism_conges = chartRates([171, 198, 226]);
     out.absenteeism_maladie = gpoLayoutTriple(page, [[214, 233], [241, 240], [269, 230]], { xTolerance: 22, yTolerance: 14, min: 0, max: 100 });
     out.absenteeism_accident_travail = gpoLayoutTriple(page, [[318, 239], [345, 242], [373, 231]], { xTolerance: 22, yTolerance: 14, min: 0, max: 100 });
-    out.absenteeism_formation = gpoLayoutTriple(page, [[422, 253], [449, 253], [477, 252]], { xTolerance: 24, yTolerance: 12, min: 0, max: 100 });
+    out.absenteeism_formation = chartRates([483, 510, 538]);
     out.absenteeism_autres = gpoLayoutTriple(page, [[526, 248], [553, 243], [581, 244]], { xTolerance: 22, yTolerance: 14, min: 0, max: 100 });
   }
   if (/Gains\s*&\s*Pertes|G&P/i.test(text)) {
@@ -14606,7 +14610,7 @@ function gpoChartColumnValue(page, x, top, bottom, pattern) {
   if (!(sx > 0 && sy > 0)) return "";
   const items = ensureArray(page.layoutItems).filter(item =>
     Math.abs(item.x / sx - x) <= 5 && item.yTop / sy >= top && item.yTop / sy <= bottom && pattern.test(item.text));
-  return items.length === 1 ? Number(items[0].text.replace(/\s/g, "").replace(",", ".")) : "";
+  return items.length === 1 ? Number(items[0].text.replace(/[\s%]/g, "").replace(",", ".")) : "";
 }
 
 function extractGpoIpoChartValues(page) {
@@ -17980,13 +17984,30 @@ function reportZGemedYtdVolume(source) {
 }
 
 function reportAbsenceHours(source) {
-  const rows = [["Total", source.absenteeism?.total], ...Object.entries(source.absenteeism?.details || {})];
-  return rows.filter(([, row]) => perfHas(row?.actual) || perfHas(row?.hours)).map(([label, row]) => {
+  const details = source.absenteeism?.details || {};
+  const rows = [["Total", source.absenteeism?.total], ...Object.entries(details)].map(([label, row]) => {
     const key = ({ Maladie: "gpo.absence.hours.maladie", "Accidents du travail": "gpo.absence.hours.at" })[label];
     const imported = key ? reportComplementaryActualByKeys(source, [key]) : "";
-    const hours = perfHas(row.hours) ? Number(row.hours) : perfHas(imported) ? Number(imported) : NaN;
-    return `- ${label} : ${perfHas(row.actual) ? perfFmt(row.actual) + " %" : "taux indisponible"} | ${Number.isFinite(hours) ? perfFmt(hours) + " h · " + perfFmt(hours / 151) + " ETP mensuels équivalents" : "heures et ETP indisponibles"}`;
-  }).join("\n");
+    const numeric = value => perfHas(value) && Number.isFinite(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+    return { label, rate: numeric(row?.actual), measured: numeric(row?.hours) ?? numeric(imported) };
+  });
+  const anchors = ["Maladie", "Accidents du travail"].map(label => rows.find(row => row.label === label));
+  let base = null;
+  if (anchors.every(row => row?.rate > 0.05 && row.measured > 0)) {
+    const low = Math.max(...anchors.map(row => row.measured * 100 / (row.rate + 0.05)));
+    const high = Math.min(...anchors.map(row => row.measured * 100 / (row.rate - 0.05)));
+    if (low <= high) {
+      const average = anchors.reduce((sum, row) => sum + row.measured * 100 / row.rate, 0) / anchors.length;
+      base = Math.max(low, Math.min(high, Math.round(average / 100) * 100));
+    }
+  }
+  const output = rows.filter(row => row.rate !== null || row.measured !== null).map(({ label, rate, measured }) => {
+    const hours = measured ?? (rate !== null && base !== null ? rate * base / 100 : null);
+    const format = measured === null ? "≈ " : "";
+    return `- ${label} : ${rate === null ? "taux indisponible" : perfFmt(rate) + " %"} | ${hours === null ? "heures et ETP indisponibles" : `${format}${perfFmt(hours)} h · ${format}${perfFmt(hours / 151)} ETP mensuels équivalents (${measured === null ? "estimés" : "heures mesurées"})`}`;
+  });
+  if (base !== null) output.push(`Base estimée : ${perfFmt(base)} h, déduite des taux arrondis et des heures maladie et AT. Le total utilise son propre taux.`);
+  return output.join("\n");
 }
 
 function reportPerformanceMonthlySections(source, ctx, actions, decisions, documents) {
@@ -18249,7 +18270,7 @@ Lecture hebdomadaire / rupture de tendance : voir section 10 et compléter uniqu
     },
     {
       title: "8. Absentéisme, sécurité et présentéisme",
-      body: `Lecture : distinguer les congés planifiés et la grève du suivi de la maladie et des accidents du travail. Examiner les congés sur l’année. Pour convertir en heures, utiliser les heures théoriques du même périmètre et de la même période. ETP mensuels équivalents = heures d’absence / 151.\n${reportAbsenceHours(source)}\n\nAbsentéisme total : ${fmtRow(rowByKey("absenteeism.total"))}\nMaladie : ${perfHas(source.absenteeism?.details?.["Maladie"]?.actual) ? perfFmt(source.absenteeism.details["Maladie"].actual) + " %" : "Donnée source non disponible"}\nAccidents du travail : ${perfHas(source.absenteeism?.details?.["Accidents du travail"]?.actual) ? perfFmt(source.absenteeism.details["Accidents du travail"].actual) + " %" : "Donnée source non disponible"}\nFormation : ${perfHas(source.absenteeism?.details?.["Formation"]?.actual) ? perfFmt(source.absenteeism.details["Formation"].actual) + " %" : "Donnée source non disponible"}\nAutres absences : ${perfHas(source.absenteeism?.details?.["Autres absences"]?.actual) ? perfFmt(source.absenteeism.details["Autres absences"].actual) + " %" : "Donnée source non disponible"}\n\nÀ préparer : analyse des causes AT, secteurs concernés, récurrence, actions de prévention, impact opérationnel de l'absentéisme et évolution vs mois précédent / historique.`
+      body: `Lecture : distinguer les congés planifiés et la grève du suivi de la maladie et des accidents du travail. Examiner les congés sur l’année. Pour convertir en heures, utiliser les heures théoriques du même périmètre et de la même période. ETP mensuels équivalents = heures d’absence / 151.\n${reportAbsenceHours(source)}\n\nAbsentéisme total : ${fmtRow(rowByKey("absenteeism.total"))}\n\nÀ préparer : analyse des causes AT, secteurs concernés, récurrence, actions de prévention, impact opérationnel de l'absentéisme et évolution vs mois précédent / historique.`
     },
     {
       title: "9. Économie, qualité et coûts unitaires",
