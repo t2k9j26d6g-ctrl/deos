@@ -13227,7 +13227,7 @@ function startPerformanceRdp(id) {
 
 const performanceImportSources = [
   { key: "gpo", label: "GPO PDF", accept: ".pdf" },
-  { key: "guide", label: "Guide performance PDF", accept: ".pdf" },
+  { key: "prodprep", label: "Productivité Préparation · détail Excel", accept: ".xlsx" },
   { key: "zgemed", label: "Z GEMED Excel", accept: ".xls,.xlsx,.xlsb,.csv" },
   { key: "cgtab", label: "CGTAB", accept: ".xls,.xlsx,.xlsb,.csv,.txt" },
   { key: "ga", label: "GA", accept: ".xls,.xlsx,.xlsb,.csv,.pdf" },
@@ -13464,7 +13464,7 @@ function performanceImportStepFiles() {
     ga: "Analyse locale XLSB générique · onglet/ligne Saint-Gilles détecté par FRY8MC.",
     tbag: "Analyse locale XLSB · lignes filtrées sur AL = FRY8MC.",
     cgtab: "Analyse locale XLSB agrégée/anonymisée · salariés filtrés sur AL = FRY8MC.",
-    guide: "PDF performance complémentaire.",
+    prodprep: "Dans ton suivi de productivité Préparation, télécharge l’export prod-prép au format Excel avec Matricule, Contrat, Enseignes, Mois, Année, QTot finale et T préparation. Les résultats sont agrégés sur cet appareil.",
     litiges: "Source complémentaire à cartographier."
   }[key] || "Analyse locale.");
   return `<div class="card"><h2>Sélection des fichiers</h2><div class="item alert-blue"><strong>Site cible de l'import : ${esc(performanceImportSiteLabel())}</strong><span class="muted">Un fichier peut contenir plusieurs sites ou plusieurs onglets. DEOS ne retient que Saint-Gilles et signale les autres sites détectés.</span></div><div class="grid two">${performanceImportSources.map(s => `<div class="item"><strong>${esc(s.label)}</strong><input type="file" accept="${esc(s.accept)}" onchange="addPerformanceImportFiles('${s.key}',this.files)"><span class="muted">${esc(sourceHelp(s.key))}</span></div>`).join("")}</div>${performanceImportFilesList()}<div class="row-actions"><button class="secondary" onclick="cancelPerformanceImport()">Annuler</button><button class="action" onclick="setPerformanceImportStep(2)">Suivant</button></div></div>`;
@@ -13506,7 +13506,7 @@ function setPerformanceImportStep(step) {
 }
 
 function performanceImportStepSources() {
-  return `<div class="card"><h2>Identification de la source</h2>${performanceImportWizard.files.map(file => `<div class="item"><strong>${esc(file.name)}</strong><span class="muted">Type détecté : ${esc(file.typeDetected)} · Source supposée : ${esc(file.source)} · Statut : ${esc(file.status || "à confirmer")} · Confiance ${esc(file.confidence || "moyenne")}</span><span class="meta">Site retenu : ${esc(file.site || "à confirmer")}${file.siteCode ? ` (${esc(file.siteCode)})` : ""} · Périodes : ${esc(ensureArray(file.periods).join(", ") || file.period || "à confirmer")} · Onglets : ${esc(ensureArray(file.sheets).join(", ") || "non disponible")}</span>${ensureArray(file.periods).length ? `<div class="manager-links">${file.periods.map(p => `<label style="display:grid;grid-template-columns:22px minmax(90px,160px);align-items:center;gap:10px;width:max-content;margin:6px 0"><input type="checkbox" checked onchange="toggleImportPeriod('${esc(file.id)}','${esc(p)}',this.checked)"><span>${esc(p)}</span></label>`).join("")}</div>` : ""}${file.message ? `<span class="meta">${esc(file.message)}</span>` : ""}</div>`).join("") || `<div class="empty">Aucun fichier à identifier.</div>`}<div class="row-actions"><button class="secondary" onclick="setPerformanceImportStep(1)">Retour</button><button class="secondary" onclick="cancelPerformanceImport()">Annuler</button><button class="action" onclick="setPerformanceImportStep(3)">Créer l'aperçu</button></div></div>`;
+  return `<div class="card"><h2>Identification de la source</h2>${performanceImportWizard.files.map(file => `<div class="item"><strong>${esc(file.name)}</strong><span class="muted">Type détecté : ${esc(file.typeDetected)} · Source supposée : ${esc(file.source)} · Statut : ${esc(file.status || "à confirmer")} · Confiance ${esc(file.confidence || "moyenne")}</span><span class="meta">Site retenu : ${esc(file.site || "à confirmer")}${file.siteCode ? ` (${esc(file.siteCode)})` : ""} · Périodes : ${esc(ensureArray(file.periods).join(", ") || file.period || "à confirmer")} · Onglets : ${esc(ensureArray(file.sheets).join(", ") || "non disponible")}</span>${ensureArray(file.periods).length ? `<div class="manager-links">${file.periods.map(p => `<label style="display:grid;grid-template-columns:22px minmax(90px,160px);align-items:center;gap:10px;width:max-content;margin:6px 0"><input type="checkbox" ${ensureArray(file.selectedPeriods || file.periods).includes(p) ? "checked" : ""} onchange="toggleImportPeriod('${esc(file.id)}','${esc(p)}',this.checked)"><span>${esc(p)}</span></label>`).join("")}</div>` : ""}${file.message ? `<span class="meta">${esc(file.message)}</span>` : ""}</div>`).join("") || `<div class="empty">Aucun fichier à identifier.</div>`}<div class="row-actions"><button class="secondary" onclick="setPerformanceImportStep(1)">Retour</button><button class="secondary" onclick="cancelPerformanceImport()">Annuler</button><button class="action" onclick="setPerformanceImportStep(3)">Créer l'aperçu</button></div></div>`;
 }
 
 function buildPerformanceImportPreview() {
@@ -14001,9 +14001,81 @@ function openPerformanceImportDetail(id) {
   appHtml(`<div class="card hero report-hero"><button class="secondary" onclick="renderPerformance()">Retour Performance</button><h2>Détail import Performance</h2><p>${esc(item.sourceType || "")} · ${esc(item.sourceFile || "")} · ${esc(item.importDate || "")}</p><span class="meta">Site ${esc(item.site || "à confirmer")} · Période(s) ${esc(item.period || "")} · Validé par ${esc(item.validatedBy || "")}</span></div><div class="card"><h2>Indicateurs détectés</h2><table class="perf-table"><thead><tr><th>Période</th><th>Indicateur</th><th>Valeur</th><th>Destination</th><th>Confiance</th><th>Statut</th></tr></thead><tbody>${rows || `<tr><td colspan="6">Aucun détail disponible.</td></tr>`}</tbody></table></div>`);
 }
 
+async function analyzeProdPrepWorkbook(file, detected) {
+  const workbook = window.XLSX.read(await file.arrayBuffer(), { type: "array" });
+  const required = ["Matricule", "Contrat", "Enseignes", "Mois", "Année", "QTot finale", "T préparation"];
+  let table, columns;
+  for (const name of workbook.SheetNames) {
+    const rows = window.XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1, raw: true });
+    const header = rows[0] || [];
+    const positions = required.map(label => header.findIndex(value => String(value ?? "").trim() === label));
+    if (positions.every(index => index >= 0)) { table = rows.slice(1); columns = positions; break; }
+  }
+  if (!table) throw Error("Colonnes du fichier prod-prép introuvables.");
+  const periods = new Map();
+  let invalid = 0;
+  const add = (map, key, volume, hours) => {
+    const pair = map.get(key) || { volume: 0, hours: 0 };
+    pair.volume += volume;
+    pair.hours += hours;
+    map.set(key, pair);
+  };
+  for (const row of table) {
+    if (!row.some(value => value !== undefined && value !== "")) continue;
+    const [id, contract, banner, month, year, volume, hours] = columns.map(index => row[index]);
+    const pop = ({ CDI: "CDI", CDD: "CDD", "INT.": "ETT", ETT: "ETT" })[String(contract || "").trim().toUpperCase()];
+    if (!id || !pop || !banner || !Number.isInteger(Number(month)) || +month < 1 || +month > 12 ||
+        !Number.isInteger(Number(year)) || +year < 2000 || +year > 2100 ||
+        typeof volume !== "number" || !Number.isFinite(volume) || volume < 0 ||
+        typeof hours !== "number" || !Number.isFinite(hours) || hours < 0) { invalid++; continue; }
+    const period = `${String(month).padStart(2, "0")}/${year}`;
+    if (!periods.has(period)) periods.set(period, { banners: new Map(), members: new Map() });
+    const group = periods.get(period);
+    add(group.banners, String(banner).trim(), volume, hours);
+    if (!group.members.has(pop)) group.members.set(pop, new Map());
+    add(group.members.get(pop), String(id), volume, hours);
+  }
+  if (!periods.size) throw Error("Aucune période exploitable dans prod-prép.");
+  const indicators = [];
+  for (const [period, group] of periods) {
+    const push = (key, suffix, label, value, unit, dimension) => {
+      const target = `complementary.prodprep.${key}.${encodeURIComponent(suffix)}`;
+      indicators.push({ period, source: "Prod-prép Excel", metricKey: `prodprep.${key}`, indicator: label, label, value,
+        unit, category: "Préparation", targetType: "complementary", targetId: target, destinationPath: target,
+        destinationLabel: label, sourceRef: "Prod-prép · QTot finale et T préparation", selected: true, ...dimension });
+    };
+    for (const [banner, pair] of group.banners) {
+      push("banner.volume", banner, `Volume fichier · ${banner}`, pair.volume, "unités fichier", { banner });
+      push("banner.hours", banner, `Heures · ${banner}`, pair.hours, "h", { banner });
+      if (pair.hours > 0) push("banner.rate", banner, `Cadence fichier · ${banner}`, pair.volume / pair.hours, "unités fichier/h", { banner });
+    }
+    for (const [population, members] of group.members) {
+      const rates = [...members.values()].filter(pair => pair.hours > 0).map(pair => pair.volume / pair.hours).sort((a, b) => a - b);
+      if (rates.length < 5) continue;
+      const middle = Math.floor(rates.length / 2);
+      const median = rates.length % 2 ? rates[middle] : (rates[middle - 1] + rates[middle]) / 2;
+      push("population.median", population, `Médiane · ${population} (${rates.length} personnes)`, median, "unités fichier/h", { population });
+      push("population.threshold", population, `Seuil indicatif 125 · ${population}`, rates.filter(rate => rate >= 125).length / rates.length * 100, "%", { population });
+    }
+  }
+  const options = [...periods.keys()].sort((a, b) => performancePeriodSortValue(b) - performancePeriodSortValue(a));
+  const selected = performancePeriodKey(perfSelected() || {});
+  return { ...detected, source: "Prod-prép Excel", sourceType: "Prod-prép Excel", status: "reconnu", confidence: "élevée",
+    period: options.includes(selected) ? selected : options[0], periods: options,
+    selectedPeriods: [options.includes(selected) ? selected : options[0]], detectedIndicators: indicators,
+    message: `Résultats agrégés. ${invalid} ligne(s) écartée(s). Confirme que l’export couvre Saint-Gilles.` };
+}
+
 async function analyzePerformanceImportFile(file, sourceKey) {
   const detected = detectPerformanceImportFile(file);
   detected.selectedPeriods = ensureArray(detected.periods).length ? ensureArray(detected.periods) : (detected.period ? [detected.period] : []);
+  if (sourceKey === "prodprep") {
+    try { return await analyzeProdPrepWorkbook(file, detected); }
+    catch (error) {
+      performanceImportWizard.errors.push({ title: "Import Prod-prép", detail: error.message });
+      return { ...detected, status: "non reconnu", detectedIndicators: [], message: error.message };
+    }
+  }
   const shouldAnalyzeGpo = sourceKey === "gpo" || (sourceKey === "guide" && (detected.extension || "").toLowerCase() === "pdf");
   if (shouldAnalyzeGpo) {
     try {
@@ -14496,7 +14568,19 @@ function extractGpoIndicators(pages, period) {
     Object.entries(textImpacts).forEach(([key, values]) => {
       if (!layout[key] || layout[key].actual === "" || layout[key].actual === null || layout[key].actual === undefined) layout[key] = values;
     });
-    if (/Passage IPO total/i.test(text)) pushMetric(page, "ipo_total", extractGpoIpoChartValues(page), "élevée", true);
+    if (/Passage IPO total/i.test(text)) {
+      pushMetric(page, "ipo_total", extractGpoIpoChartValues(page), "élevée", true);
+      const cells = [
+        ["impact_direct_preparation",171,410], ["impact_direct_manutention",172,427],
+        ["impact_direct_reception",194,443], ["impact_direct_chargement",194,476],
+        ["impact_indirect_preparation",301,412], ["impact_indirect_manutention",318,428],
+        ["impact_indirect_reception",319,444], ["impact_indirect_chargement",315,476]
+      ];
+      for (const [id,x,y] of cells) {
+        const actual = gpoChartColumnValue(page,x,y-5,y+5,/^[+−-]?\d{1,4}$/);
+        pushMetric(page,id,{actual},"élevée",true);
+      }
+    }
     if (/Passage IPO Variable/i.test(text)) pushMetric(page, "ipo_variable", extractGpoIpoChartValues(page), "élevée", true);
     // The November chart labels have the same horizontal slots across the four series.
     if (period.startsWith("11/") && /PR[ÉE]PARATION\s*\(\s*2\s*\/\s*2\s*\)/i.test(text)) {
@@ -14526,10 +14610,6 @@ function extractGpoIndicators(pages, period) {
       pushMetric(page, "productivity_reception", layout.productivity_reception || extractGpoTripleAround(extractGpoSection(text, "RÉCEPTION|RECEPTION", 180), "RÉCEPTION|RECEPTION", { preferDecimal: true }), "moyenne", Boolean(layout.productivity_reception));
       pushMetric(page, "productivity_manutention", layout.productivity_manutention || extractGpoTripleAround(extractGpoSection(text, "MANUTENTION", 180), "MANUTENTION", { preferDecimal: true }), "moyenne", Boolean(layout.productivity_manutention));
       pushMetric(page, "productivity_chargement", layout.productivity_chargement || extractGpoTripleAround(extractGpoSection(text, "CHARGEMENT", 180), "CHARGEMENT", { preferDecimal: true }), "moyenne", Boolean(layout.productivity_chargement));
-      ["impact_direct_preparation","impact_direct_reception","impact_direct_manutention","impact_direct_chargement","impact_indirect_preparation","impact_indirect_reception","impact_indirect_manutention","impact_indirect_chargement","impact_indirect_structure"].forEach(metricId => {
-        const values = layout[metricId];
-        if (values && values.actual !== "" && values.actual !== null && values.actual !== undefined) pushMetric(page, metricId, values, "moyenne", true);
-      });
       if (/TRANSIT|TRANSPORT/i.test(text)) pushMetric(page, "productivity_transit", extractGpoTripleAround(extractGpoSection(text, "TRANSIT|TRANSPORT", 180), "TRANSIT|TRANSPORT", { preferDecimal: true }), "faible");
     }
     if (/Evolution HEURES/i.test(text)) {
@@ -14610,7 +14690,7 @@ function gpoChartColumnValue(page, x, top, bottom, pattern) {
   if (!(sx > 0 && sy > 0)) return "";
   const items = ensureArray(page.layoutItems).filter(item =>
     Math.abs(item.x / sx - x) <= 5 && item.yTop / sy >= top && item.yTop / sy <= bottom && pattern.test(item.text));
-  return items.length === 1 ? Number(items[0].text.replace(/[\s%]/g, "").replace(",", ".")) : "";
+  return items.length === 1 ? Number(items[0].text.replace(/[\s%]/g, "").replace("−", "-").replace(",", ".")) : "";
 }
 
 function extractGpoIpoChartValues(page) {
@@ -17501,8 +17581,7 @@ ${reconciliationText}
 - Aucun écart de productivité T-Bag / GPO n'est interprété lorsque les périmètres temporels diffèrent.
 
 ANALYSES NÉCESSITANT UNE SOURCE PLUS DÉTAILLÉE
-- médiane par population ;
-- part atteignant le standard de 125 colis/h ;
+${ensureArray(source.complementaryKpis).some(row => row.metricKey === "prodprep.population.median") ? "" : "- médiane par population et part au seuil indicatif de 125 : importer Productivité Préparation · détail Excel ;"}
 - dispersion ;
 - ancienneté ETT ;
 - équipes / créneaux les plus contributeurs.`,
@@ -17585,6 +17664,15 @@ function reportTBagBudgetHoursImpact(source) {
     `Solde ${lines.length === 3 ? "CDI / ETT / CDD" : "des populations renseignées"} : ${fmt(total)} h (positif = perte, négatif = gain).`,
     "Calcul à volume réel constant, sur les heures et volumes mensuels T-Bag."
   ].join("\n");
+}
+
+function reportProdPrepWorkbook(source) {
+  const rows = ensureArray(source?.complementaryKpis).filter(row => String(row.metricKey || "").startsWith("prodprep."));
+  if (!rows.length) return "";
+  const totalVolume = rows.filter(row => row.metricKey === "prodprep.banner.volume").reduce((sum, row) => sum + Number(row.actual ?? row.value), 0);
+  return "\n\nPRODUCTIVITÉ PRÉPARATION · EXPORT DÉTAILLÉ\n" + rows.map(row =>
+    `- ${row.label || row.indicator} : ${perfFmt(row.actual ?? row.value)} ${row.unit || ""}${row.metricKey === "prodprep.banner.volume" && totalVolume > 0 ? " · " + perfFmt(Number(row.actual ?? row.value) / totalVolume * 100) + " % du volume fichier" : ""}`
+  ).join("\n") + "\nCadence calculée avec QTot finale / heures de préparation. Le seuil de 125 est indicatif sur ce périmètre.";
 }
 
 function reportTBagPopulationGapAnalysis(source) {
@@ -18266,7 +18354,7 @@ Lecture hebdomadaire / rupture de tendance : voir section 10 et compléter uniqu
     },
     {
       title: "7. Leviers opérationnels Préparation",
-      body: `ANALYSES AUTOMATIQUES DISPONIBLES\n${tbagBannerAnalysis.text}\n\n${tbagPopulationGapAnalysis}\n\nPRODUCTIVITÉS DIRECTES PAR POPULATION · GPO\n${gpoPreparationPopulations}\n\n${reportTBagBudgetHoursImpact(source)}\n\nDONNÉES ENCORE NON DISPONIBLES DANS LES SOURCES IMPORTÉES\n- Écart matin / après-midi : Donnée source non disponible\n- Démarrage de poste / second tour : Donnée source non disponible\n- Qualification explicite mono / multiclient : Donnée source non disponible\n- Colis / ligne et complexité : Donnée source non disponible\n- Manquants premier tour / rattrapage : Donnée source non disponible\n- Implantation / distances / typologie articles : Donnée source non disponible\n- Répartition CDI / ETT / CDD par équipe : Donnée source non disponible\n\nRÈGLE D'ANALYSE\nNe pas transformer une association en causalité. Une répartition par bannière ou un écart entre populations constitue un constat descriptif, pas une preuve de causalité.`
+      body: `ANALYSES AUTOMATIQUES DISPONIBLES\n${tbagBannerAnalysis.text}\n\n${tbagPopulationGapAnalysis}${reportProdPrepWorkbook(source)}\n\nPRODUCTIVITÉS DIRECTES PAR POPULATION · GPO\n${gpoPreparationPopulations}\n\n${reportTBagBudgetHoursImpact(source)}\n\nDONNÉES ENCORE NON DISPONIBLES DANS LES SOURCES IMPORTÉES\n- Écart matin / après-midi : Donnée source non disponible\n- Démarrage de poste / second tour : Donnée source non disponible\n- Qualification explicite mono / multiclient : Donnée source non disponible\n- Colis / ligne et complexité : Donnée source non disponible\n- Manquants premier tour / rattrapage : Donnée source non disponible\n- Implantation / distances / typologie articles : Donnée source non disponible\n- Répartition CDI / ETT / CDD par équipe : Donnée source non disponible\n\nRÈGLE D'ANALYSE\nNe pas transformer une association en causalité. Une répartition par bannière ou un écart entre populations constitue un constat descriptif, pas une preuve de causalité.`
     },
     {
       title: "8. Absentéisme, sécurité et présentéisme",
@@ -18685,7 +18773,7 @@ function reportPreviewStep() {
       <button class="secondary" onclick="addReportSection()">+ Section</button>
       <button class="secondary" onclick="copyReportText()">Copier</button>
       <button class="secondary" onclick="printReportText()">Imprimer</button>
-      ${isMonthlyRdp ? `<button class="secondary" onclick="saveGeneratedReport('Brouillon')">Enregistrer la RdP dans Documents</button>` : ""}
+      ${isMonthlyRdp ? `<button class="secondary" onclick="saveGeneratedReport('Brouillon')">Enregistrer la RdP dans Documents</button><button class="action" onclick="saveGeneratedReport('Validé')">Figer la RdP dans Documents</button>` : ""}
       <button class="action" onclick="setReportStep(5)">Continuer</button>
     </div>
     <div class="card report-transform" style="margin-top:14px">
