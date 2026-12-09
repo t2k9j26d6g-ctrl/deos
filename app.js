@@ -14612,6 +14612,10 @@ function extractGpoIndicators(pages, period) {
       pushMetric(page, "productivity_chargement", layout.productivity_chargement || extractGpoTripleAround(extractGpoSection(text, "CHARGEMENT", 180), "CHARGEMENT", { preferDecimal: true }), "moyenne", Boolean(layout.productivity_chargement));
       if (/TRANSIT|TRANSPORT/i.test(text)) pushMetric(page, "productivity_transit", extractGpoTripleAround(extractGpoSection(text, "TRANSIT|TRANSPORT", 180), "TRANSIT|TRANSPORT", { preferDecimal: true }), "faible");
     }
+    if (period.startsWith("11/") && /^\s*TRANSIT\b/i.test(text) && /PROD\s+TOTALE/i.test(text)) {
+      const [historical, budget, actual] = [601,613,625].map(x => gpoChartColumnValue(page,x,331,359,/^\d{1,2}[,.]\d$/));
+      pushMetric(page,"productivity_transit",{historical,budget,actual},"élevée",true);
+    }
     if (/Evolution HEURES/i.test(text)) {
       const hoursValues = extractGpoHoursValues(text);
       const totalValues = layout.hours_total || hoursValues.total;
@@ -17569,9 +17573,9 @@ function reportTBagPreparationAnalysis(source) {
     monthlyVolume: tbagPeriodType === "monthly" ? tbagVolume : "",
     text: `ANALYSE T-BAG — AGRÉGÉE
 - Périmètre : ${reportScopeLabel(tbagPeriodType)}
-- CDI : productivité ${fmtProductivity(cdiProductivity)} | volume ${fmt(cdi.volume, "colis")} | heures ${fmt(cdi.hours, "h")} | part des heures ${reportPercentShare(cdiHours, referenceHours)}
-- ETT : productivité ${fmtProductivity(ettProductivity)} | volume ${fmt(ett.volume, "colis")} | heures ${fmt(ett.hours, "h")} | part des heures ${reportPercentShare(ettHours, referenceHours)}
-- CDD : productivité ${fmtProductivity(cddProductivity)} | volume ${fmt(cdd.volume, "colis")} | heures ${fmt(cdd.hours, "h")} | part des heures ${reportPercentShare(cddHours, referenceHours)}
+- CDI : productivité ${fmtProductivity(cdiProductivity)} | volume ${fmt(cdi.volume, "colis")} | heures ${fmt(cdi.hours, "h")} | part des heures ${reportPercentShare(cdiHours, referenceHours)} | part des volumes ${reportPercentShare(reportMetricActual(cdi.volume), tbagVolume)}
+- ETT : productivité ${fmtProductivity(ettProductivity)} | volume ${fmt(ett.volume, "colis")} | heures ${fmt(ett.hours, "h")} | part des heures ${reportPercentShare(ettHours, referenceHours)} | part des volumes ${reportPercentShare(reportMetricActual(ett.volume), tbagVolume)}
+- CDD : productivité ${fmtProductivity(cddProductivity)} | volume ${fmt(cdd.volume, "colis")} | heures ${fmt(cdd.hours, "h")} | part des heures ${reportPercentShare(cddHours, referenceHours)} | part des volumes ${reportPercentShare(reportMetricActual(cdd.volume), tbagVolume)}
 - Total T-Bag : productivité ${Number.isFinite(tbagTotal) ? tbagTotal.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " colis/h" : "À compléter"} | volume ${Number.isFinite(tbagVolume) ? perfFmt(tbagVolume) + " colis" : "À compléter"} | heures ${Number.isFinite(tbagHours) ? perfFmt(tbagHours) + " h" : "À compléter"}
 
 RAPPROCHEMENT DES SOURCES
@@ -18296,7 +18300,7 @@ Référence productivités officielles GPO : Cumul à date (GPO). Les volumes Z 
 IPO total : ${fmtPreferred("ipo.total", source.ipo?.total, "indice")}
 IPO variable : ${fmtPreferred("ipo.variable", source.ipo?.variable, "indice")}
 
-Impacts en heures DIRECTES par secteur — priorité à la valeur GPO page « Performance mensuelle » lorsqu'elle est importée :
+Impacts en heures DIRECTES par secteur · GPO « Passage IPO total » :
 - Préparation : ${Number.isFinite(gpoDirectImpacts.preparation) ? reportFmtSignedHours(gpoDirectImpacts.preparation) + " vs budget · source GPO" : "Donnée GPO non disponible"}
 - Réception : ${Number.isFinite(gpoDirectImpacts.reception) ? reportFmtSignedHours(gpoDirectImpacts.reception) + " vs budget · source GPO" : (reportImpactScopeCompatible(receptionUo, receptionPreferred) ? reportFmtSignedHours(impactReceptionAuto) + " vs budget · calcul DEOS" : "Donnée GPO non disponible")}
 - Manutention : ${Number.isFinite(gpoDirectImpacts.manutention) ? reportFmtSignedHours(gpoDirectImpacts.manutention) + " vs budget · source GPO" : (reportImpactScopeCompatible(manutentionUo, manutentionPreferred) ? reportFmtSignedHours(impactManutAuto) + " vs budget · calcul DEOS" : "Donnée GPO non disponible")}
@@ -18775,6 +18779,7 @@ function reportPreviewStep() {
       <button class="secondary" onclick="printReportText()">Imprimer</button>
       ${isMonthlyRdp ? `<button class="secondary" onclick="saveGeneratedReport('Brouillon')">Enregistrer la RdP dans Documents</button><button class="action" onclick="saveGeneratedReport('Validé')">Figer la RdP dans Documents</button>` : ""}
       <button class="action" onclick="setReportStep(5)">Continuer</button>
+      ${isMonthlyRdp ? `<span id="rdpSaveStatus" role="status"></span>` : ""}
     </div>
     <div class="card report-transform" style="margin-top:14px">
       <h2>Transformer un constat en action / décision</h2>
@@ -18821,12 +18826,46 @@ function generatedReportPayload(status) {
 }
 
 function saveGeneratedReport(status = "Brouillon") {
-  const doc = normalizeEntity("documents", generatedReportPayload(status));
+  const payload = generatedReportPayload(status);
+  if (reportWizard.template === "Revue de performance" && reportWizard.sourceType === "performance") {
+    const source = byId("performance", reportWizard.sourceId);
+    payload.rdpSnapshot = {
+      title: reportWizard.title, author: reportWizard.author,
+      period: source ? perfPeriodLabel(source) : "",
+      printedDate: new Date().toLocaleDateString("fr-FR"),
+      sections: reportWizard.sections.map(({id,title,body}) => ({id,title,body}))
+    };
+    const existing = byId("documents", reportWizard.savedDocumentId);
+    if (existing && existing.status !== "Validé") payload.id = existing.id;
+    const doc = normalizeEntity("documents", payload);
+    state.documents = [doc, ...state.documents.filter(row => row.id !== doc.id)];
+    persist("documents");
+    reportWizard.savedDocumentId = doc.id;
+    const message = document.getElementById("rdpSaveStatus");
+    if (message) message.textContent = "RdP enregistrée dans Documents. Tu peux l’imprimer depuis cet aperçu.";
+    return;
+  }
+  const doc = normalizeEntity("documents", payload);
   state.documents.unshift(doc);
   persist("documents");
   addActivity("Document", doc.title, `Compte rendu ${status}`, doc.id);
   reportWizard = null;
   renderDocuments();
+}
+
+function printSavedRdp(id) {
+  const doc = byId("documents", id);
+  if (!doc) return;
+  const sections = doc.content.split(/\n(?=\d+\.\s)/).slice(1).map((part, index) => {
+    const [title, ...body] = part.split("\n");
+    return { id: String(index), title, body: body.join("\n").trim() };
+  });
+  const snapshot = doc.rdpSnapshot || { title: doc.title, author: doc.author, printedDate: doc.date,
+    sections: sections.length ? sections : [{ title: doc.title, body: doc.content }] };
+  const win = window.open("", "_blank");
+  if (!win) return;
+  win.document.write(rdpPrintDocumentHtml(snapshot));
+  win.document.close();
 }
 
 function cancelReportWizard() {
@@ -18970,14 +19009,15 @@ function rdpPrintSectionHtml(section, index) {
   return `<section class="rdp-section"><h2>${esc(title)}</h2>${bodyHtml}</section>`;
 }
 
-function rdpPrintDocumentHtml() {
-  reportReadCurrent();
-  const source = reportWizard?.sourceType === "performance" ? byId("performance", reportWizard.sourceId) : null;
-  const period = source ? perfPeriodLabel(source) : "";
-  const title = reportWizard?.title || `Revue de performance mensuelle${period ? " - " + period : ""} - Saint-Gilles`;
-  const preparedBy = reportWizard?.author || identityName();
-  const sections = ensureArray(reportWizard?.sections);
-  const coverMeta = `<div class="rdp-cover-meta"><div><span>Préparé par</span><strong>${esc(preparedBy)}</strong></div><div><span>Date</span><strong>${esc(new Date().toLocaleDateString("fr-FR"))}</strong></div><div><span>Période analysée</span><strong>${esc(period || "À compléter")}</strong></div></div>`;
+function rdpPrintDocumentHtml(snapshot = null) {
+  if (!snapshot) reportReadCurrent();
+  const report = snapshot || reportWizard;
+  const source = report?.sourceType === "performance" ? byId("performance", report.sourceId) : null;
+  const period = snapshot?.period || (source ? perfPeriodLabel(source) : "");
+  const title = report?.title || `Revue de performance mensuelle${period ? " - " + period : ""} - Saint-Gilles`;
+  const preparedBy = report?.author || identityName();
+  const sections = ensureArray(report?.sections);
+  const coverMeta = `<div class="rdp-cover-meta"><div><span>Préparé par</span><strong>${esc(preparedBy)}</strong></div><div><span>Date</span><strong>${esc(snapshot?.printedDate || new Date().toLocaleDateString("fr-FR"))}</strong></div><div><span>Période analysée</span><strong>${esc(period || "À compléter")}</strong></div></div>`;
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${esc(title)}</title><style>
     @page{size:A4 portrait;margin:15mm 13mm 16mm 13mm}
     *{box-sizing:border-box}html,body{margin:0;padding:0;background:#fff;color:#101828;font-family:Arial,Helvetica,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -19898,6 +19938,7 @@ function documentCard(doc) {
         <button class="secondary" onclick="editDocument('${esc(doc.id)}')">Modifier</button>
         ${documentIsInterview(doc) ? `<button class="secondary" onclick="duplicateInterviewDocumentForNext('${esc(doc.id)}')">Dupliquer pour le prochain entretien</button>` : ""}
         ${documentIsInterview(doc) ? `<button class="secondary" onclick="printInterviewDocument('${esc(doc.id)}','A4')">Imprimer A4</button><button class="secondary" onclick="printInterviewDocument('${esc(doc.id)}','A5')">Imprimer A5</button>` : `<button class="secondary" onclick="startReport('documents','${esc(doc.id)}')">Générer un compte rendu</button>`}
+        ${doc.reportTemplate === "Revue de performance" ? `<button class="secondary" onclick="printSavedRdp('${esc(doc.id)}')">Imprimer la RdP complète</button>` : ""}
         <button class="danger" onclick="openDocumentDeleteModal('${esc(doc.id)}')">Supprimer</button>
       </div>
     </article>
