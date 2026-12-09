@@ -21420,6 +21420,21 @@ function linksSyncCanUseRemote() {
   );
 }
 
+// Read-only diagnostics remain available while the production upgrade blocks writes.
+function remoteDiagnosticsCanRead() {
+  return Boolean(!window.DeosTest && navigator.onLine !== false
+    && !deosRemoteRuntime.temporaryLocal
+    && deosRemoteAuthService?.isAuthenticated?.()
+    && deosRemoteRuntime.configurationStatus === "ready"
+    && deosRemoteRuntime.workspace && deosRemoteAdapter);
+}
+function readOnlyConflictDiagnostic(conflict, canonical) {
+  const local=canonical(conflict.local || {}), remote=canonical(conflict.remote || {});
+  const title=conflict.title || conflict.local?.name || conflict.clientId || 'Élément';
+  const dates=`Modification locale : ${conflict.local?.updatedAt || 'non fournie'}\nModification distante : ${conflict.remoteUpdatedAt || 'non fournie'}`;
+  const fields=ensureArray(conflict.fields).map(k=>`${k}\n  LOCAL : ${JSON.stringify(local[k]) ?? '<absent>'}\n  DISTANT : ${JSON.stringify(remote[k]) ?? '<absent>'}`).join('\n');
+  return `${title} [${conflict.clientId || ''}]\n${dates}\n${fields || 'Aucune différence détaillée disponible.'}`;
+}
 function linksSyncCanInspectRemote() {
   if (!directionCanSync()) return false;
   return Boolean(
@@ -22969,7 +22984,7 @@ function buildProjectsRemotePreview(localProjects, remoteRows) {
     const resolution = resolveProjectNonDestructive(project, row.project, baseProject);
     both.push({ local: project, remote: row.project, remoteVersion: row.version, remoteUpdatedAt: row.updatedAt, resolution });
     if (resolution.conflictFields.length) {
-      conflicts.push({ clientId, title: project.name || clientId, local: project, remote: row.project, fields: resolution.conflictFields, remoteVersion: row.version });
+      conflicts.push({ clientId, title: project.name || clientId, local: project, remote: row.project, fields: resolution.conflictFields, remoteVersion: row.version, remoteUpdatedAt: row.updatedAt });
     } else if (resolution.localChanged || resolution.remoteChanged) {
       mergeCandidates.push({ clientId, title: project.name || clientId, fromRemoteFields: resolution.fromRemoteFields, fromLocalFields: resolution.fromLocalFields });
     }
@@ -23706,7 +23721,7 @@ function buildFoldersRemotePreview(localFolders, remoteRows) {
     const resolution = resolveFolderNonDestructive(folder, row.folder, baseFolder);
     both.push({ local: folder, remote: row.folder, remoteVersion: row.version, remoteUpdatedAt: row.updatedAt, resolution });
     if (resolution.conflictFields.length) {
-      conflicts.push({ clientId, title: folder.name || clientId, local: folder, remote: row.folder, fields: resolution.conflictFields, remoteVersion: row.version });
+      conflicts.push({ clientId, title: folder.name || clientId, local: folder, remote: row.folder, fields: resolution.conflictFields, remoteVersion: row.version, remoteUpdatedAt: row.updatedAt });
     } else if (resolution.localChanged || resolution.remoteChanged) {
       mergeCandidates.push({ clientId, title: folder.name || clientId, fromRemoteFields: resolution.fromRemoteFields, fromLocalFields: resolution.fromLocalFields });
     }
@@ -23800,8 +23815,12 @@ async function runFoldersUiExclusive(kind, task) {
 }
 
 async function analyzeFoldersHybridState() {
-  const remoteRows = foldersSyncCanInspectRemote() ? await withFoldersRemoteTimeout(deosRemoteAdapter.listFolders(), "Lecture des Dossiers distants") : [];
+  if (!remoteDiagnosticsCanRead() || typeof deosRemoteAdapter.listFolders !== "function") throw Error("Lecture distante indisponible : la comparaison n’a pas été effectuée. Les précédents résultats sont conservés.");
+  const remoteRows = await withFoldersRemoteTimeout(deosRemoteAdapter.listFolders(), "Lecture des Folders distants");
+  if (!Array.isArray(remoteRows)) throw Error("Réponse distante invalide : comparaison non effectuée.");
   const analysis = buildFoldersRemotePreview(state.folders, remoteRows);
+  analysis.remoteReadConfirmed = true;
+  analysis.remoteReadAt = new Date().toISOString();
   refreshFoldersSyncRuntimeState({ remoteCount: analysis.remoteCount, lastValidRemoteCount: analysis.remoteCount, lastAnalysisAt: analysis.generatedAt, lastAnalysis: analysis, lastError: "" });
   return analysis;
 }
@@ -24109,6 +24128,12 @@ function buildFolderConflictDiagnostic(meta = {}) {
   return `${title} [${clientId}]\n${rows.length ? rows.join("\n") : "Aucune différence métier après canonicalisation."}`;
 }
 function showFoldersConflictsFromSettings() {
+  const latest = deosFoldersSyncRuntime.lastAnalysis;
+  if (latest?.remoteReadConfirmed) {
+    const conflicts=ensureArray(latest.conflicts);
+    const details=conflicts.map(c=>readOnlyConflictDiagnostic(c,canonicalFolderBusinessData));
+    return alert(`Comparaison en lecture seule — ${latest.remoteReadAt}\n${conflicts.length} conflit(s) dans cette lecture. Aucun arbitrage ni synchronisation effectué.\n\n${details.join("\n\n---\n\n")}`);
+  }
   const conflicts = Object.values(deosFoldersSyncRuntime.metaByClientId || {}).filter(meta => meta.syncStatus === DEOS_LINKS_SYNC_STATUS.CONFLICT);
   if (!conflicts.length) return alert("Aucun conflit Dossier détecté.");
   const details = conflicts.map(buildFolderConflictDiagnostic);
@@ -24789,7 +24814,7 @@ function buildManagersRemotePreview(localManagers, remoteRows) {
         local: manager,
         remote: row.manager,
         fields: resolution.conflictFields,
-        remoteVersion: row.version,
+        remoteVersion: row.version, remoteUpdatedAt: row.updatedAt,
         matchedBy
       });
     } else if (resolution.localChanged || resolution.remoteChanged || matchedBy === "name") {
@@ -24898,8 +24923,12 @@ async function runManagersUiExclusive(kind, task) {
 }
 
 async function analyzeManagersHybridState() {
-  const remoteRows = managersSyncCanInspectRemote() ? await withManagersRemoteTimeout(deosRemoteAdapter.listManagers(), "Lecture des Managers distants") : [];
+  if (!remoteDiagnosticsCanRead() || typeof deosRemoteAdapter.listManagers !== "function") throw Error("Lecture distante indisponible : la comparaison n’a pas été effectuée. Les précédents résultats sont conservés.");
+  const remoteRows = await withManagersRemoteTimeout(deosRemoteAdapter.listManagers(), "Lecture des Managers distants");
+  if (!Array.isArray(remoteRows)) throw Error("Réponse distante invalide : comparaison non effectuée.");
   const analysis = buildManagersRemotePreview(state.managers, remoteRows);
+  analysis.remoteReadConfirmed = true;
+  analysis.remoteReadAt = new Date().toISOString();
   refreshManagersSyncRuntimeState({ remoteCount: analysis.remoteCount, lastValidRemoteCount: analysis.remoteCount, lastAnalysisAt: analysis.generatedAt, lastAnalysis: analysis, lastError: "" });
   return analysis;
 }
@@ -25436,6 +25465,12 @@ async function reanalyzeManagersAfterConflictChoices() {
 }
 
 function showManagersConflictsFromSettings() {
+  const latest = deosManagersSyncRuntime.lastAnalysis;
+  if (latest?.remoteReadConfirmed) {
+    const conflicts=ensureArray(latest.conflicts);
+    const details=conflicts.map(c=>readOnlyConflictDiagnostic(c,canonicalManagerBusinessData));
+    return alert(`Comparaison en lecture seule — ${latest.remoteReadAt}\n${conflicts.length} conflit(s) dans cette lecture. Aucun arbitrage ni synchronisation effectué.\n\n${details.join("\n\n---\n\n")}`);
+  }
   const analysisConflicts = ensureArray(deosManagersSyncRuntime.lastAnalysis?.conflicts);
   if (analysisConflicts.length) {
     const details = analysisConflicts.map(conflict => {
@@ -26137,9 +26172,11 @@ function multiDeviceSyncSummary() {
 function renderMultiDeviceSyncSettingsCardHtml() {
   if(window.DeosTest)return `<div class="card"><h2>Copie TEST indépendante</h2><p>Les fonctions sont au même niveau que PROD. Cette copie TEST ne se synchronise pas entre PC et iPad. Les modifications restent locales.</p></div>`;
   const connected = multiDeviceConnected();
+  const readReady = remoteDiagnosticsCanRead();
+  const syncLabel = connected ? "Cloud connecté" : readReady ? "Session ouverte — synchronisation bloquée par le contrôle préalable" : "Connexion requise";
   const summary = multiDeviceSyncSummary();
   const labelMap = { links:"Liens", actions:"Actions", projects:"Projets", folders:"Dossiers", managers:"Managers", decisions:"Décisions", documents:"Documents" };
-  return `<div id="multiDeviceSyncSettingsCard" class="card settings-card settings-remote-card"><div class="settings-card-heading"><div><h2>Synchronisation multi-appareils</h2><p class="muted">V5.30Q1 · un seul workspace pour retrouver automatiquement les objets métier principaux sur PC, iPad et autres navigateurs, y compris Priorités / To-Do via Documents.</p></div><span class="remote-mode-badge ${connected ? (summary.conflicts ? "red" : "green") : "orange"}">${connected ? (summary.conflicts ? `${summary.conflicts} conflit(s)` : "Cloud connecté") : "Connexion requise"}</span></div><div class="settings-card-grid"><section class="settings-card-block"><h3>État</h3><div class="settings-calendar-summary"><div class="settings-calendar-summary-item"><strong>Workspace</strong><span>${esc(deosRemoteRuntime.workspace?.name || "--")}</span></div><div class="settings-calendar-summary-item"><strong>Dernière synchro globale</strong><span>${esc(deosMultiDeviceSyncRuntime.lastSyncAt || "Jamais")}</span></div><div class="settings-calendar-summary-item"><strong>Conflits</strong><span>${summary.conflicts}</span></div><div class="settings-calendar-summary-item"><strong>Erreurs</strong><span>${summary.errors}</span></div></div><div class="row-actions"><button class="action" type="button" onclick="syncAllMultiDeviceNow({silent:false,source:'manual'})" ${connected && !deosMultiDeviceSyncRuntime.syncing ? "" : "disabled"}>${deosMultiDeviceSyncRuntime.syncing ? "Synchronisation…" : "Synchroniser maintenant"}</button></div>${deosMultiDeviceSyncRuntime.lastError ? `<p class="remote-error-box">${esc(deosMultiDeviceSyncRuntime.lastError)}</p>` : ""}</section><section class="settings-card-block"><h3>Objets synchronisés</h3><div class="settings-calendar-summary">${summary.rows.map(r => `<div class="settings-calendar-summary-item"><strong>${esc(labelMap[r.entity] || r.entity)}</strong><span>${r.conflicts ? `${r.conflicts} conflit(s)` : r.error ? "Erreur" : "Actif"}</span></div>`).join("")}</div><p class="muted">Le stockage local reste conservé. En cas de modifications concurrentes, les moteurs existants signalent un conflit au lieu d'écraser silencieusement les données.</p></section></div></div>`;
+  return `<div id="multiDeviceSyncSettingsCard" class="card settings-card settings-remote-card"><div class="settings-card-heading"><div><h2>Synchronisation multi-appareils</h2><p class="muted">V5.30Q1 · un seul workspace pour retrouver automatiquement les objets métier principaux sur PC, iPad et autres navigateurs, y compris Priorités / To-Do via Documents.</p></div><span class="remote-mode-badge ${connected ? (summary.conflicts ? "red" : "green") : "orange"}">${connected && summary.conflicts ? `${summary.conflicts} conflit(s)` : syncLabel}</span></div><div class="settings-card-grid"><section class="settings-card-block"><h3>État</h3><div class="settings-calendar-summary"><div class="settings-calendar-summary-item"><strong>Workspace</strong><span>${esc(deosRemoteRuntime.workspace?.name || "--")}</span></div><div class="settings-calendar-summary-item"><strong>Dernière synchro globale</strong><span>${esc(deosMultiDeviceSyncRuntime.lastSyncAt || "Jamais")}</span></div><div class="settings-calendar-summary-item"><strong>Conflits</strong><span>${summary.conflicts}</span></div><div class="settings-calendar-summary-item"><strong>Erreurs</strong><span>${summary.errors}</span></div></div><div class="row-actions"><button class="action" type="button" onclick="syncAllMultiDeviceNow({silent:false,source:'manual'})" ${connected && !deosMultiDeviceSyncRuntime.syncing ? "" : "disabled"}>${deosMultiDeviceSyncRuntime.syncing ? "Synchronisation…" : "Synchroniser maintenant"}</button></div>${deosMultiDeviceSyncRuntime.lastError ? `<p class="remote-error-box">${esc(deosMultiDeviceSyncRuntime.lastError)}</p>` : ""}</section><section class="settings-card-block"><h3>Objets synchronisés</h3><div class="settings-calendar-summary">${summary.rows.map(r => `<div class="settings-calendar-summary-item"><strong>${esc(labelMap[r.entity] || r.entity)}</strong><span>${r.conflicts ? `${r.conflicts} conflit(s)` : r.error ? "Erreur" : "Actif"}</span></div>`).join("")}</div><p class="muted">Les compteurs de conflits peuvent provenir d’un contrôle antérieur. Les boutons « Analyser les Dossiers » et « Analyser les Managers » permettent une nouvelle comparaison en lecture seule, sans débloquer les écritures.</p><p class="muted">Le stockage local reste conservé. En cas de modifications concurrentes, les moteurs existants signalent un conflit au lieu d'écraser silencieusement les données.</p></section></div></div>`;
 }
 
 function mountMultiDeviceSyncSettingsCard() {
