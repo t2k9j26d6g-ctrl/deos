@@ -20644,7 +20644,7 @@ function documentFormBody(doc) {
       <div class="form-grid">
         <input id="idocTitle" class="full" value="${esc(doc.title || "")}" placeholder="Titre du compte-rendu *">
         <input id="idocDate" type="date" value="${esc(doc.date || isoToday())}" placeholder="Date de l'entretien *">
-        <div class="full"><label>Manager concerné</label>${checkboxList("idocManagers", state.managers, managerIds, manager => `${manager.name} · ${manager.role || ""}`)}</div>
+        <details class="full" onchange="this.querySelector('summary span').textContent=checkedValues('idocManagers').length"><summary style="cursor:pointer;padding:8px 0;font-weight:600">Manager concerné (<span>${new Set(managerIds.map(String)).size}</span>)</summary>${checkboxList("idocManagers", state.managers, managerIds, manager => `${manager.name} · ${manager.role || ""}`)}</details>
         <div class="full"><label>Rendez-vous Agenda lié</label><select id="idocMeeting"><option value="">Rendez-vous Agenda lié</option>${meetingOptions}</select></div>
         <select id="idocConfidentiality">
           ${Object.entries(interviewConfidentialityLabels).map(([key, label]) => `<option value="${esc(key)}" ${normalizeInterviewConfidentiality(doc.confidentiality || "normal") === key ? "selected" : ""}>${esc(label)}</option>`).join("")}
