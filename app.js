@@ -23608,6 +23608,24 @@ function resolveFolderNonDestructive(localFolder = {}, remoteFolder = {}, baseFo
   const remoteCanonical = canonicalFolderBusinessData(remoteNormalized);
   const baseCanonical = baseNormalized ? canonicalFolderBusinessData(baseNormalized) : null;
   const keys = [...new Set([...Object.keys(localCanonical), ...Object.keys(remoteCanonical), ...(baseCanonical ? Object.keys(baseCanonical) : [])])];
+  // Une copie antérieure à la conversion ne doit pas réactiver le dossier source.
+  // Ne reprendre l'archive que si le distant couvre toutes les données locales.
+  const sourceId = folderSyncClientId(localFolder);
+  if (sourceId && sourceId === folderSyncClientId(remoteFolder)
+      && remoteNormalized.archived === true && remoteNormalized.archivedAt
+      && remoteNormalized.codirConvertedTo === "proj-from-" + sourceId
+      && localNormalized.archived === false && !localNormalized.reactivatedAt
+      && !localNormalized.codirConvertedTo && !localNormalized.archivedAt
+      && !baseNormalized?.archived && !baseNormalized?.codirConvertedTo
+      && keys.every(key => key === "archived" || folderCanonicalValueIsEmpty(localCanonical[key])
+        || folderCanonicalValuesEqual(localCanonical[key], remoteCanonical[key]))) {
+    const restored = { ...localNormalized, ...remoteNormalized, id: sourceId, clientId: sourceId };
+    if (folderFingerprint(restored) === folderFingerprint(remoteNormalized)) {
+      return { merged: restored, conflictFields: [], fromLocalFields: [],
+        fromRemoteFields: keys.filter(key => !folderCanonicalValuesEqual(localCanonical[key], remoteCanonical[key])),
+        localChanged: true, remoteChanged: false };
+    }
+  }
   const merged = { ...localNormalized };
   const conflictFields = [];
   const fromRemoteFields = [];
@@ -23851,7 +23869,7 @@ async function syncFoldersHybridNow(options = {}) {
     let remoteActiveMap = new Map(remoteRows.filter(row => !row.deletedAt).map(row => [String(row.clientId), row]));
     let localChanged = false;
     if (preflight.conflicts.length) {
-      throw new Error(`CONFLICTS_MANAGERS_DETECTED — ${preflight.conflicts.length} vrai(s) conflit(s) métier détecté(s). Utilisez « Voir les conflits » avant toute écriture.`);
+      throw new Error(`CONFLICTS_FOLDERS_DETECTED — ${preflight.conflicts.length} vrai(s) conflit(s) métier détecté(s). Utilisez « Voir les conflits » avant toute écriture.`);
     }
 
     // V5.24B — fusion non destructive des Dossiers déjà présents des deux côtés AVANT
