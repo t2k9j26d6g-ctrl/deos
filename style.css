@@ -490,7 +490,75 @@ textarea.pilot-note-area{flex:1;min-height:440px !important;border:0 !important;
 @media(max-width:900px){.action-plan-filterbar{grid-template-columns:1fr 1fr}.action-plan-filterbar button{grid-column:1/-1}.ap-float-field>span,.ap-float-textarea>span{font-size:9px}}
 
 /* D21 — synthèse de direction (lecture seule) */
-.deos-direction-card{margin-bottom:16px}.deos-direction-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}.deos-direction-column{padding:14px;border:1px solid #e2e8f0;border-radius:12px;min-width:0;background:#fafbfe}.deos-direction-column h3{margin:0 0 12px;font-size:1.05rem}.deos-direction-count{font-size:.82rem;border-radius:999px;padding:3px 8px;background:#e2e8f0}.deos-direction-arbitrate{border-top:4px solid #dc2626}.deos-direction-pilot{border-top:4px solid #f59e0b}.deos-direction-follow{border-top:4px solid #16a34a}.deos-direction-item{display:block;text-align:left;width:100%;border:1px solid #e2e8f0;border-radius:9px;background:#fff;margin:7px 0;padding:10px;cursor:pointer;color:inherit}.deos-direction-item:hover{border-color:#64748b}.deos-direction-item strong{display:block;overflow-wrap:anywhere}.deos-direction-item small{display:block;color:#64748b;margin-top:3px}.deos-direction-overflow{font-size:.84rem;margin:10px 0 0}@media(max-width:900px){.deos-direction-grid{grid-template-columns:1fr}}
+/* Cockpit direction */
+.deos-direction-card {
+  margin-bottom: 16px;
+  background: #101827;
+  color: #f1f5ff;
+  border-color: #26354b;
+}
+.deos-direction-card h2 { color: inherit; }
+.deos-direction-card .muted,
+.deos-direction-card .compact-empty { color: #b9c7dd; }
+.deos-direction-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.deos-direction-column {
+  padding: 10px;
+  border: 1px solid #34435b;
+  border-radius: 14px;
+  min-width: 0;
+  background: #192437;
+}
+.deos-direction-arbitrate { --direction-accent: #ff8ca5; }
+.deos-direction-pilot { --direction-accent: #ffc36f; }
+.deos-direction-follow { --direction-accent: #bfabff; }
+.deos-direction-column h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--direction-accent);
+  color: #161d2d;
+  font-size: 1rem;
+}
+.deos-direction-count {
+  font-size: 1.65rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.deos-direction-item {
+  display: block;
+  text-align: left;
+  width: 100%;
+  min-height: 44px;
+  border: 1px solid #394c67;
+  border-radius: 9px;
+  background: #202e44;
+  margin: 7px 0;
+  padding: 10px;
+  cursor: pointer;
+  color: #f1f5ff;
+}
+.deos-direction-item:hover,
+.deos-direction-item:focus-visible { border-color: var(--direction-accent); }
+.deos-direction-item:focus-visible {
+  outline: 2px solid var(--direction-accent);
+  outline-offset: 2px;
+}
+.deos-direction-item strong { display: block; overflow-wrap: anywhere; }
+.deos-direction-item small { display: block; color: #c3d0e5; margin-top: 3px; }
+.deos-direction-overflow { font-size: .84rem; margin: 10px 0 0; }
+@media (max-width: 800px) {
+  .deos-direction-grid { grid-template-columns: 1fr; }
+}
+
 
 /* D25L : libellés visibles des dates dans la modification des actions */
 .action-edit-modal .action-date-field{display:flex;flex-direction:column;gap:6px;min-width:0;font-weight:600;color:#334155}
@@ -521,3 +589,21 @@ textarea.pilot-note-area{flex:1;min-height:440px !important;border:0 !important;
  .a5-action-full p{orphans:3;widows:3}
  .a5-action-full .a5-footer{margin-top:12px}
 }
+
+/* D31 COCKPIT1 — cockpit direction, adaptation du design TEST sans changer les données. */
+.cockpit-header-card{padding:10px 16px;min-height:0}
+.cockpit-header-card h2{margin:0 0 4px}
+.cockpit-header-card p{margin:0}
+.deos-direction-card{border-radius:20px;padding:18px;box-shadow:0 12px 26px rgba(15,23,42,.16)}
+.deos-direction-heading h2{margin:0 0 14px}
+.deos-direction-metrics{margin:0 0 14px;padding:0;gap:10px}
+.deos-direction-card .cockpit-metric{background:#202e44;color:#f1f5ff;border:1px solid #394c67;border-radius:12px;padding:12px;min-width:0;white-space:normal}
+.deos-direction-card .cockpit-metric strong{color:#f1f5ff;font-size:28px;font-variant-numeric:tabular-nums}
+.deos-direction-card .cockpit-metric span{color:#f1f5ff;overflow-wrap:anywhere}
+.deos-direction-card .cockpit-metric small{color:#c3d0e5;overflow-wrap:anywhere}
+.deos-direction-card .cockpit-metric:hover,.deos-direction-card .cockpit-metric:focus-visible{background:#2b3c55;border-color:#a6c4ff;outline:2px solid #a6c4ff;outline-offset:1px}
+.deos-direction-column .empty{color:#b9c7dd;background:transparent;border-color:#34435b}
+.deos-direction-column h3{min-height:46px}
+.deos-direction-item{white-space:normal}
+#cockpit-today-agenda{scroll-margin-top:16px}
+@media(max-width:800px){.deos-direction-card{padding:12px}.deos-direction-card .cockpit-metric{padding:10px}.deos-direction-card .cockpit-metric strong{font-size:24px}.cockpit-header-actions{justify-content:flex-start}}
