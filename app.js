@@ -1,4 +1,4 @@
-const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-COCKPIT1-PROD";
+const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-NAV1-PROD";
 // Notes N2 TEST — boîte d’entrée opérationnelle : Notes à traiter dans le Cockpit.
 
 // -- V5.23C : feedback visuel commun pour les actions asynchrones ----------------
@@ -1517,15 +1517,23 @@ function applyIdentity() {
 }
 
 function hideVisibleTechnicalIds(html) {
-  return String(html)
-    .replace(/(<span class="meta">)\s*ID [a-z0-9_-]+(?:\s*[·?]\s*)?([^<]*<\/span>)/gi, (match, start, tail) => {
-      const remaining = tail.replace("</span>", "").trim();
-      return remaining ? `${start}${remaining}</span>` : "";
-    })
-    .replace(/<span class="meta">\s*Entité\s+[a-z0-9_-]+<\/span>/gi, "")
+  // Format visible text only. Never remove IDs from HTML attributes, event
+  // handlers, or editable/raw-text content: navigation depends on those IDs.
+  const cleanText = value => value
     .replace(/\s*[·?]\s*ID [a-z0-9_-]+/gi, "")
     .replace(/\s*[·?]\s*Entité\s+[a-z0-9_-]+/gi, "")
     .replace(/\s*[?·-]\s*(mana|mgr|proj|dec|act|pri|meet|jour|doc|fol|folder|agenda|agen|event|note|mile|link|file|preview|perf|perfimport|activity)-[a-z0-9_-]+/gi, "");
+  const tokens = /<(textarea|script|style|pre|code)\b(?:[^<>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->|<span class="meta">[^<]*<\/span>|<(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+/gi;
+  return String(html).replace(tokens, segment => {
+    if (/^<span class="meta">[^<]*<\/span>$/i.test(segment)) {
+      let text = segment.slice('<span class="meta">'.length, -'</span>'.length);
+      text = text.replace(/^\s*ID [a-z0-9_-]+(?:\s*[·?]\s*)?/i, "")
+                 .replace(/^\s*Entité\s+[a-z0-9_-]+$/i, "");
+      text = cleanText(text).trim();
+      return text ? '<span class="meta">' + text + '</span>' : "";
+    }
+    return segment.startsWith("<") ? segment : cleanText(segment);
+  });
 }
 
 function appHtml(html) {
