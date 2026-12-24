@@ -1,4 +1,4 @@
-const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-AUTH1-PROD";
+const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-FIX2-PROD";
 // Notes N2 TEST — boîte d’entrée opérationnelle : Notes à traiter dans le Cockpit.
 
 // -- V5.23C : feedback visuel commun pour les actions asynchrones ----------------
@@ -203,7 +203,8 @@ const DEOS_STORAGE_KEYS = Object.freeze({
   sync_meta_decisions: "deos_sync_meta_decisions",
   sync_meta_documents: "deos_sync_meta_documents",
   gc_token: "deos_gc_token",
-  gc_email: "deos_gc_email"
+  gc_email: "deos_gc_email",
+  gc_expires_at: "deos_gc_expires_at"
 });
 
 DEOS_TECHNICAL_BACKUP_KEYS = [
@@ -2531,26 +2532,14 @@ async function init() {
   ensureExternalEventEnrichments();
   // [DEOS STATE TRACE] After loadState
   console.log("[DEOS STATE TRACE] after loadState:", state.externalCalendarEvents.length);
-  // Restaurer la session Google si disponible (token sessionStorage seulement)
-  const _gcToken = deosSessionService.loadRaw("gc_token", "");
-  if (_gcToken) {
-    googleAccessToken = _gcToken;
-    googleConnectionStatus = "connected";
-    googleConnectedEmail = deosSessionService.loadRaw("gc_email", "") || "";
-  } else if (getCalendarConnectionSettings().provider === "google") {
-    googleConnectionStatus = "connection_required";
-  }
-  // V5.6 — Restaurer l'état de synchronisation Google et lancer auto-sync
+  // Réutiliser la session de cet onglet seulement ; aucune autorisation Google en arrière-plan.
   const settings = getCalendarConnectionSettings();
   if (settings.lastSyncAt) googleLastSyncAt = parseInt(settings.lastSyncAt, 10) || null;
-  if (googleConnectionStatus === "connected" && settings.googleCalendarId && settings.syncFrequency !== "manual") {
-    if (shouldRunGoogleSyncNow()) {
-      console.log("[DEOS Google Calendar] Sync immédiate au démarrage (dernière synchro dépassée)");
-      syncGoogleCalendarNow().catch(e => console.error("[DEOS Google Calendar] Erreur sync démarrage:", e));
-    } else {
-      scheduleNextGoogleSync();
-    }
-    startGoogleCalendarAutoSync();
+  if (getGoogleAccessToken()) {
+    googleConnectedEmail = deosSessionService.loadRaw("gc_email","") || "";
+    updateGoogleConnectionStatus("checking");
+  } else if (settings.provider === "google" && googleConnectionStatus !== "session_expired") {
+    updateGoogleConnectionStatus("connection_required");
   }
   const restoreMessage = deosDataService.loadRaw("restore_success", "");
   if (restoreMessage) {
@@ -2567,6 +2556,9 @@ async function init() {
   } else {
     setView(new URLSearchParams(location.search).get("view")==="directionCommitments"?"directionCommitments":"cockpit");
   }
+  // Reprendre une session Google encore valable sans déplacer l’utilisateur vers Paramètres.
+  if(googleConnectionStatus==="checking")void restoreGoogleCalendarSession();
+  window.addEventListener("online",()=>{if(["checking","connection_error"].includes(googleConnectionStatus)&&getGoogleAccessToken())void restoreGoogleCalendarSession();});
   // Le cockpit et la navigation sont disponibles AVANT l'attente de connexion.
   setDeosStartupStatus("Données locales chargées. Connexion distante en cours ; la synchronisation n'est pas encore confirmée.");
   try {
@@ -2591,10 +2583,10 @@ function setView(view) {
   currentView = view;
   if (view !== "graph" && !graphNavigationLock) graphReturnContext = null;
   document.querySelectorAll(".nav").forEach(btn => btn.classList.toggle("active", btn.dataset.view === view));
-  const titles = { directionCommitments: "Engagements Direction", mailPilot: "Messagerie / Pilotage", cockpit: "Cockpit décisionnel", graph: "Vue graphique", folders: "Dossiers", performance: "Performance", priorities: "Actions · Mes priorités", actionPlans: "Plans d'action", actions: "Actions", managers: "Managers V5", projects: "Projets V5", decisions: "Décisions V5", journal: "Journal", documents: "Documents", links: "Liens utiles", activity: "Agenda / Réunions", settings: "Paramètres" };
+  const titles = { search: "Recherche", directionCommitments: "Engagements Direction", mailPilot: "Messagerie / Pilotage", cockpit: "Cockpit décisionnel", graph: "Vue graphique", folders: "Dossiers", performance: "Performance", priorities: "Actions · Mes priorités", actionPlans: "Plans d'action", actions: "Actions", managers: "Managers V5", projects: "Projets V5", decisions: "Décisions V5", journal: "Journal", documents: "Documents", links: "Liens utiles", activity: "Agenda / Réunions", settings: "Paramètres" };
   window.DeosNavigation?.sync(view);
   document.getElementById("viewTitle").textContent = titles[view] || identity.appName;
-  const views = { directionCommitments: renderDirectionCommitments, mailPilot: renderMailPilot, cockpit: renderCockpit, graph: renderGraph, folders: renderFolders, performance: renderPerformance, priorities: renderPriorities, actionPlans: renderActionPlans, actions: renderActions, managers: renderManagers, projects: renderProjects, decisions: renderDecisions, journal: renderJournal, documents: renderDocuments, links: renderLinks, activity: renderActivity, settings: renderSettings };
+  const views = { directionCommitments: renderDirectionCommitments, mailPilot: renderMailPilot, cockpit: renderCockpit, graph: renderGraph, folders: renderFolders, performance: renderPerformance, priorities: renderPriorities, actionPlans: renderActionPlans, actions: renderActions, managers: renderManagers, projects: renderProjects, decisions: renderDecisions, journal: renderJournal, documents: renderDocuments, links: renderLinks, activity: renderActivity, settings: renderSettings, search: () => runSearch(document.getElementById("searchInput")?.value||"") };
   if (views[view]) views[view]();
 }
 
@@ -22367,7 +22359,13 @@ function buildActionsRemotePreview(localActions, remoteRows) {
       conflicts.push({ clientId, title: action.title || clientId, local: action, remote: row.action, fields: actionConflictFields(action, row.action), remoteVersion: row.version });
     }
   });
-  activeRows.forEach(row => { if (!localMap.has(String(row.clientId || "").trim())) remoteOnly.push(row.action); });
+  activeRows.forEach(row => {
+    const clientId=String(row.clientId || "").trim();
+    const meta=getActionSyncMeta(clientId);
+    if(actionDeletionLedger()[clientId] && meta.syncStatus===DEOS_LINKS_SYNC_STATUS.CONFLICT){
+      if(!conflicts.some(c=>c.clientId===clientId))conflicts.push({clientId,title:row.action?.title||clientId,local:localMap.get(clientId)||null,remote:row.action,fields:meta.conflictFields,remoteVersion:row.version});
+    }else if(!localMap.has(clientId)) remoteOnly.push(row.action);
+  });
 
   // V5.22B — détection non destructive des doublons métier exacts.
   // Deux client_id distincts avec exactement le même payload métier ne doivent jamais être amplifiés.
@@ -22485,12 +22483,12 @@ async function syncActionsHybridNow(options = {}) {
       if (!row || row.deletedAt) { acknowledgeActionDeletion(clientId); continue; }
       const meta = getActionSyncMeta(clientId);
       if (!meta.remoteVersion || !meta.lastLocalFingerprint) {
-        setActionSyncMeta(clientId, { syncStatus: DEOS_LINKS_SYNC_STATUS.CONFLICT, lastSyncError: "SUPPRESSION_SANS_PREUVE_DE_SYNCHRONISATION" });
-        throw new Error(`Suppression de ${clientId} suspendue : historique de synchronisation insuffisant.`);
+        setActionSyncMeta(clientId, { syncStatus: DEOS_LINKS_SYNC_STATUS.CONFLICT, lastSyncError: "SUPPRESSION_SANS_PREUVE_DE_SYNCHRONISATION", conflictRemote: row, conflictFields: ["Suppression suspendue : historique insuffisant"] });
+        continue;
       }
       if (Number(row.version) !== Number(meta.remoteVersion)) {
-        setActionSyncMeta(clientId, { syncStatus: DEOS_LINKS_SYNC_STATUS.CONFLICT, lastSyncError: "SUPPRESSION_VERSION_DISTANTE_MODIFIEE" });
-        throw new Error(`Suppression de ${clientId} suspendue : modification distante concurrente.`);
+        setActionSyncMeta(clientId, { syncStatus: DEOS_LINKS_SYNC_STATUS.CONFLICT, lastSyncError: "SUPPRESSION_VERSION_DISTANTE_MODIFIEE", conflictRemote: row, conflictFields: ["Suppression suspendue : version distante modifiée"] });
+        continue;
       }
       const deleted = await withActionsRemoteTimeout(deosRemoteAdapter.softDeleteAction(clientId, Number(row.version)), `Suppression synchronisée ${clientId}`);
       if (!deleted.deletedAt) throw new Error(`Suppression ${clientId} non confirmée par le serveur.`);
@@ -22530,6 +22528,7 @@ async function syncActionsHybridNow(options = {}) {
       if (!clientId) continue;
       const local = byId("actions", clientId);
       const meta = getActionSyncMeta(clientId);
+      if (!row.deletedAt && actionDeletionLedger()[clientId]) continue; // conflit de suppression conservé, pas de réimport ni de mise à jour
       if (row.deletedAt) {
         // D25P: a known previously-synced action deleted on another device
         // can be removed locally; an unknown deletion remains a conflict.
@@ -22673,11 +22672,21 @@ async function repairExactActionDuplicatesFromSettings() {
 
 window.repairExactActionDuplicatesFromSettings = repairExactActionDuplicatesFromSettings;
 
+function pendingActionDeletionConflicts() {
+  const ledger=actionDeletionLedger();
+  return Object.values(deosActionsSyncRuntime.metaByClientId||{}).filter(meta=>ledger[meta.clientId] && !ledger[meta.clientId].acknowledged && ["SUPPRESSION_SANS_PREUVE_DE_SYNCHRONISATION","SUPPRESSION_VERSION_DISTANTE_MODIFIEE"].includes(meta.lastSyncError));
+}
+function renderPendingActionDeletionConflicts() {
+  const conflicts=pendingActionDeletionConflicts();
+  if(!conflicts.length)return "";
+  return `<div class="settings-warning-box"><strong>Suppressions à arbitrer (${conflicts.length})</strong><p>Les actions concernées sont conservées sur le serveur. Le reste de la synchronisation continue.</p>${conflicts.map(meta=>`<div class="item"><strong>${esc(meta.conflictRemote?.action?.title||meta.clientId)}</strong><span class="muted">${esc(meta.conflictFields.join(" · "))}</span></div>`).join("")}</div>`;
+}
+
 function renderActionsHybridSettingsCardHtml() {
   const remoteReady = actionsSyncCanInspectRemote();
   const analysis = deosActionsSyncRuntime.lastAnalysis;
   const warning = "Managers, Documents, Agenda, Google Calendar, Performance, Dossiers, Projets, Décisions et Journal restent strictement locaux. Les Liens conservent leur pilote séparé.";
-  return `<div id="actionsHybridSyncSettingsCard" class="card settings-card settings-remote-card"><div class="settings-card-heading"><div><h2>Synchronisation pilote — Actions</h2><p class="muted">Pilote V5.22D séparé des Liens, avec verrou Safari/iPad, garde anti-doublon et diagnostic d’analyse renforcé. Aucune autre donnée métier n'est envoyée.</p></div><span class="remote-mode-badge ${actionsSyncStatusClass()}">${esc(actionsSyncStatusLabel())}</span></div><div class="settings-warning-box"><strong>Protection des données</strong><p>${esc(warning)}</p></div><div class="settings-card-grid"><section class="settings-card-block"><h3>État pilote</h3><div class="settings-calendar-summary"><div class="settings-calendar-summary-item"><strong>État</strong><span>${esc(actionsSyncStatusLabel())}</span></div><div class="settings-calendar-summary-item"><strong>Actions locales</strong><span>${esc(String(state.actions.length || 0))}</span></div><div class="settings-calendar-summary-item"><strong>Actions distantes</strong><span>${esc(String(deosActionsSyncRuntime.remoteCount || 0))}</span></div><div class="settings-calendar-summary-item"><strong>En attente</strong><span>${esc(String(deosActionsSyncRuntime.pendingCount || 0))}</span></div><div class="settings-calendar-summary-item"><strong>Dernière synchronisation</strong><span>${esc(deosActionsSyncRuntime.lastSyncAt || "Jamais")}</span></div><div class="settings-calendar-summary-item"><strong>Dernière erreur</strong><span>${esc(deosActionsSyncRuntime.lastError || "Aucune")}</span></div><div class="settings-calendar-summary-item"><strong>Appareil courant</strong><span>${esc(deosActionsSyncRuntime.currentDevice || "Navigateur courant")}</span></div></div>${analysis ? `<p class="muted">Dernière analyse: ${esc(analysis.generatedAt || "")}</p>` : `<p class="muted">Aucune analyse de migration exécutée.</p>`}</section><section class="settings-card-block"><h3>Actions</h3><p class="muted">Désactivé par défaut. L'analyse et la prévisualisation sont en lecture seule.</p><div class="row-actions"><button class="secondary" type="button" onclick="runDeosButtonTask(this,'Analyse…','Analyse Actions terminée',analyzeActionsHybridFromSettings)">Analyser les Actions</button><button class="secondary" type="button" onclick="runDeosButtonTask(this,'Prévisualisation…','Prévisualisation Actions terminée',previewActionsMigrationFromSettings)" ${remoteReady ? "" : "disabled"}>Prévisualiser la migration</button>${actionsSyncIsEnabled() ? `<button class="danger" type="button" onclick="deactivateActionsHybridFromSettings()">Désactiver la synchronisation</button>` : `<button class="action" type="button" onclick="runDeosButtonTask(this,'Activation…','Synchronisation Actions activée',activateActionsHybridFromSettings)">Activer la synchronisation</button>`}<button class="secondary" type="button" onclick="runDeosButtonTask(this,'Synchronisation…','Synchronisation Actions terminée',syncActionsHybridFromSettings)" ${actionsSyncIsEnabled() ? "" : "disabled"}>Synchroniser maintenant</button><button class="secondary" type="button" onclick="showActionsConflictsFromSettings()" ${deosActionsSyncRuntime.conflictCount ? "" : "disabled"}>Voir les conflits</button><button class="secondary" type="button" onclick="previewExactActionDuplicatesFromSettings()" ${remoteReady ? "" : "disabled"}>Voir les doublons exacts</button><button class="danger" type="button" onclick="runDeosButtonTask(this,'Réparation…','Réparation des doublons Actions terminée',repairExactActionDuplicatesFromSettings)" ${actionsSyncIsEnabled() && remoteReady ? "" : "disabled"}>Réparer les doublons exacts</button></div>${!remoteReady ? `<div class="empty">Authentifiez-vous sur le workspace actif pour comparer les Actions locales et distantes.</div>` : ""}</section></div></div>`;
+  return `<div id="actionsHybridSyncSettingsCard" class="card settings-card settings-remote-card"><div class="settings-card-heading"><div><h2>Synchronisation pilote — Actions</h2><p class="muted">Pilote Actions : protection des suppressions et garde anti-doublon.</p></div><span class="remote-mode-badge ${actionsSyncStatusClass()}">${esc(actionsSyncStatusLabel())}</span></div>${renderPendingActionDeletionConflicts()}<div class="settings-warning-box"><strong>Protection des données</strong><p>${esc(warning)}</p></div><div class="settings-card-grid"><section class="settings-card-block"><h3>État pilote</h3><div class="settings-calendar-summary"><div class="settings-calendar-summary-item"><strong>État</strong><span>${esc(actionsSyncStatusLabel())}</span></div><div class="settings-calendar-summary-item"><strong>Actions locales</strong><span>${esc(String(state.actions.length || 0))}</span></div><div class="settings-calendar-summary-item"><strong>Actions distantes</strong><span>${esc(String(deosActionsSyncRuntime.remoteCount || 0))}</span></div><div class="settings-calendar-summary-item"><strong>En attente</strong><span>${esc(String(deosActionsSyncRuntime.pendingCount || 0))}</span></div><div class="settings-calendar-summary-item"><strong>Dernière synchronisation</strong><span>${esc(deosActionsSyncRuntime.lastSyncAt || "Jamais")}</span></div><div class="settings-calendar-summary-item"><strong>Dernière erreur</strong><span>${esc(deosActionsSyncRuntime.lastError || "Aucune")}</span></div><div class="settings-calendar-summary-item"><strong>Appareil courant</strong><span>${esc(deosActionsSyncRuntime.currentDevice || "Navigateur courant")}</span></div></div>${analysis ? `<p class="muted">Dernière analyse: ${esc(analysis.generatedAt || "")}</p>` : `<p class="muted">Aucune analyse de migration exécutée.</p>`}</section><section class="settings-card-block"><h3>Actions</h3><p class="muted">Désactivé par défaut. L'analyse et la prévisualisation sont en lecture seule.</p><div class="row-actions"><button class="secondary" type="button" onclick="runDeosButtonTask(this,'Analyse…','Analyse Actions terminée',analyzeActionsHybridFromSettings)">Analyser les Actions</button><button class="secondary" type="button" onclick="runDeosButtonTask(this,'Prévisualisation…','Prévisualisation Actions terminée',previewActionsMigrationFromSettings)" ${remoteReady ? "" : "disabled"}>Prévisualiser la migration</button>${actionsSyncIsEnabled() ? `<button class="danger" type="button" onclick="deactivateActionsHybridFromSettings()">Désactiver la synchronisation</button>` : `<button class="action" type="button" onclick="runDeosButtonTask(this,'Activation…','Synchronisation Actions activée',activateActionsHybridFromSettings)">Activer la synchronisation</button>`}<button class="secondary" type="button" onclick="runDeosButtonTask(this,'Synchronisation…','Synchronisation Actions terminée',syncActionsHybridFromSettings)" ${actionsSyncIsEnabled() ? "" : "disabled"}>Synchroniser maintenant</button><button class="secondary" type="button" onclick="showActionsConflictsFromSettings()" ${deosActionsSyncRuntime.conflictCount ? "" : "disabled"}>Voir les conflits</button><button class="secondary" type="button" onclick="previewExactActionDuplicatesFromSettings()" ${remoteReady ? "" : "disabled"}>Voir les doublons exacts</button><button class="danger" type="button" onclick="runDeosButtonTask(this,'Réparation…','Réparation des doublons Actions terminée',repairExactActionDuplicatesFromSettings)" ${actionsSyncIsEnabled() && remoteReady ? "" : "disabled"}>Réparer les doublons exacts</button></div>${!remoteReady ? `<div class="empty">Authentifiez-vous sur le workspace actif pour comparer les Actions locales et distantes.</div>` : ""}</section></div></div>`;
 }
 async function analyzeActionsHybridFromSettings() {
   return runActionsUiExclusive("analyze", async () => {
@@ -22716,7 +22725,7 @@ function deactivateActionsHybridFromSettings() { actionsHybridRepository.deactiv
 function showActionsConflictsFromSettings() {
   const conflicts = Object.values(deosActionsSyncRuntime.metaByClientId || {}).filter(meta => meta.syncStatus === DEOS_LINKS_SYNC_STATUS.CONFLICT);
   if (!conflicts.length) return alert("Aucun conflit Action détecté.");
-  const lines = conflicts.map(meta => `${byId("actions", meta.clientId)?.title || meta.clientId} — ${meta.conflictFields.join(", ") || "différences détectées"}`);
+  const lines = conflicts.map(meta => `${byId("actions", meta.clientId)?.title || meta.conflictRemote?.action?.title || meta.clientId} — ${meta.conflictFields.join(", ") || "différences détectées"}`);
   alert(`Conflits Actions (${conflicts.length})\n\n${lines.join("\n")}`);
 }
 
@@ -26561,12 +26570,14 @@ function remoteUserContextAlertState() {
   const remoteError = String(deosRemoteRuntime.lastError || "").trim();
   const remoteCode = String(deosRemoteRuntime.lastErrorCode || "").trim();
   const conflictCount = Number(deosLinksSyncRuntime.conflictCount || 0);
-  const hasAlert = Boolean(conflictCount > 0 || remoteError || ["error", "session_expired"].includes(String(deosRemoteRuntime.connectionStatus || "")));
+  const actionDeletionConflictCount = pendingActionDeletionConflicts().length;
+  const hasAlert = Boolean(conflictCount > 0 || actionDeletionConflictCount > 0 || remoteError || ["error", "session_expired"].includes(String(deosRemoteRuntime.connectionStatus || "")));
   return {
     hasAlert,
     remoteError,
     remoteCode,
-    conflictCount
+    conflictCount,
+    actionDeletionConflictCount
   };
 }
 
@@ -26670,6 +26681,7 @@ function renderRemoteUserContext() {
   const detailNotes = [];
   if (deosRemoteRuntime.startupMessage) detailNotes.push(deosRemoteRuntime.startupMessage);
   if (alertState.remoteError) detailNotes.push(alertState.remoteError);
+  if (alertState.actionDeletionConflictCount > 0) detailNotes.push(`${alertState.actionDeletionConflictCount} suppression(s) Actions à arbitrer dans Paramètres — données distantes conservées.`);
   if (alertState.conflictCount > 0) detailNotes.push(`${alertState.conflictCount} conflit${alertState.conflictCount > 1 ? "s" : ""} Liens en attente de résolution.`);
   root.innerHTML = `<button class="sidebar-user-toggle" type="button" aria-expanded="${deosRemoteUserContextUi.expanded ? "true" : "false"}" aria-controls="sidebarUserDetails" onclick="toggleRemoteUserContext()"><span class="sidebar-user-summary"><strong class="sidebar-user-name">${esc(remoteSummaryDisplayName())}</strong><span class="sidebar-user-meta"><span>${esc(siteName)}</span><span class="sidebar-user-meta-sep">·</span><span class="sidebar-user-status sidebar-user-status-${connection.tone}"><span class="sidebar-user-status-dot" aria-hidden="true"></span>${esc(connection.summaryLabel)}</span></span></span><span class="sidebar-user-toggle-side"><span class="sidebar-user-alert${alertState.hasAlert ? " is-visible" : ""}" aria-hidden="true"></span><span class="sidebar-user-chevron" aria-hidden="true">${deosRemoteUserContextUi.expanded ? "▴" : "▾"}</span></span></button><div id="sidebarUserDetails" class="sidebar-user-details" ${deosRemoteUserContextUi.expanded ? "" : "hidden"}><div class="sidebar-user-details-grid"><div class="sidebar-user-detail-row"><span>Utilisateur</span><strong>${esc(remoteDisplayName())}</strong></div><div class="sidebar-user-detail-row"><span>Email</span><strong>${esc(remoteDetailEmail())}</strong></div><div class="sidebar-user-detail-row"><span>Workspace</span><strong>${esc(workspaceName)}</strong></div><div class="sidebar-user-detail-row"><span>Site</span><strong>${esc(siteName)}</strong></div><div class="sidebar-user-detail-row"><span>Rôle</span><strong>${esc(roleLabel)}</strong></div><div class="sidebar-user-detail-row"><span>État</span><strong>${esc(connection.detailLabel)}</strong></div>${alertState.remoteCode ? `<div class="sidebar-user-detail-row"><span>Code</span><strong>${esc(alertState.remoteCode)}</strong></div>` : ""}</div>${detailNotes.length ? `<div class="sidebar-user-notes">${detailNotes.map(note => `<p>${esc(note)}</p>`).join("")}</div>` : ""}<div class="sidebar-user-actions"><button class="secondary sidebar-user-action" type="button" onclick="focusRemoteWorkspaceArea()">Mon espace</button><button class="secondary sidebar-user-action" type="button" onclick="setView('settings')">Paramètres</button>${signedIn ? `<button class="secondary sidebar-user-action" type="button" onclick="remoteSignOut()">Se déconnecter</button>` : `<button class="secondary sidebar-user-action" type="button" onclick="reopenRemoteStartupOverlay()">Se connecter</button>`}</div></div>`;
 }
@@ -28833,8 +28845,29 @@ function renderActivity() {
   appHtml(`<div class="card hero"><h2>Agenda / Réunions</h2><p class="muted">Trace chronologique des créations, modifications et suppressions.</p></div>${state.activity.map(activityItem).join("") || `<div class="card empty">Aucune activité.</div>`}`);
 }
 
+const DEOS_SEARCH_ENTITY_LABELS = {actions:"Action",managers:"Manager",projects:"Projet",decisions:"Décision",priorities:"To-Do / Priorité",actionPlans:"Plan d’action",activity:"Historique",journal:"Journal",documents:"Document",agenda:"Rendez-vous",folders:"Dossier",performance:"Performance",meetingPreparations:"Préparation de réunion",links:"Lien",performance_imports:"Import Performance"};
+function openSearchResult(entity,id) {
+  const item=entities.includes(entity)?byId(entity,id):null;
+  if(!item){showDeosToast("Ce résultat n’est plus disponible. Relancez la recherche.","warning");return;}
+  const search=document.getElementById("searchInput");if(search)search.value="";
+  const view=({agenda:"cockpit",meetingPreparations:"cockpit",performance_imports:"performance"})[entity]||entity;
+  setView(view);
+  const routes={actions:openAction,managers:openManager,projects:openProject,decisions:openDecision,actionPlans:openActionPlan,journal:openJournal,folders:openFolder,performance:openPerformance,performance_imports:openPerformanceImportDetail,documents:editDocument,agenda:openAgendaModal};
+  if(routes[entity])return routes[entity](id);
+  if(entity==="meetingPreparations" && byId("agenda",item.agendaId))return openMeetingPreparation(item.agendaId);
+  const title=item.title||item.name||item.type||DEOS_SEARCH_ENTITY_LABELS[entity]||"Résultat";
+  document.getElementById("viewTitle").textContent=title;
+  if(entity==="activity"){
+    const related=entities.find(name=>name!=="activity"&&item.entityId&&byId(name,item.entityId));
+    return appHtml(`<div class="card hero"><button class="secondary" onclick="setView('activity')">Retour à l’historique</button><h2>${esc(title)}</h2>${activityItem(item)}${related?`<button class="action" data-entity="${esc(related)}" data-id="${esc(item.entityId)}" onclick="openSearchResult(this.dataset.entity,this.dataset.id)">Ouvrir l’élément associé</button>`:""}</div>`);
+  }
+  if(entity==="priorities")return appHtml(`<div class="card hero"><button class="secondary" onclick="setView('priorities')">Retour aux priorités</button><h2>${esc(title)}</h2>${priorityItem(item)}<p>${esc(item.impact||"")}</p></div>`);
+  if(entity==="links")return appHtml(`<div class="card hero"><button class="secondary" onclick="setView('links')">Retour aux liens</button><h2>${esc(title)}</h2>${linkCard(item)}</div>`);
+  return appHtml(`<div class="card"><button class="secondary" onclick="setView('cockpit')">Retour au cockpit</button><h2>${esc(title)}</h2><p>Le rendez-vous associé n’est plus disponible dans cet appareil.</p></div>`);
+}
+
 function runSearch(query) {
-  const q = query.toLowerCase().trim();
+  const q = String(query||"").toLowerCase().trim();
   if (!q) {
     setView("cockpit");
     return;
@@ -28858,9 +28891,11 @@ function runSearch(query) {
       title: agenda ? `Préparation · ${agenda.title}` : performanceImportTitle || item.title || item.name || item.type || item.id,
       text: `${JSON.stringify(item)} ${agenda ? JSON.stringify(agenda) : ""} ${relationText(item)}`
     };
-  })).filter(x => `${x.title} ${x.text}`.toLowerCase().includes(q));
+  })).filter(x => `${x.title} ${x.text}`.toLowerCase().includes(q)).sort((a,b)=>Number(b.title.toLowerCase().includes(q))-Number(a.title.toLowerCase().includes(q)));
+  currentView="search";
+  document.querySelectorAll(".nav").forEach(btn=>btn.classList.remove("active"));
   document.getElementById("viewTitle").textContent = "Recherche";
-  appHtml(`<div class="card"><h2>${results.length} résultat(s)</h2>${results.map(r => `<div class="item clickable" onclick="openCockpitEntity('${esc(r.entity)}','${esc(r.id)}')"><strong>${esc(r.title)}</strong><span class="muted">${esc(r.entity)} · ID ${esc(r.id)}</span></div>`).join("") || `<div class="empty">Aucun résultat.</div>`}</div>`);
+  appHtml(`<div class="card"><h2>${results.length} résultat(s)</h2>${results.map(r => `<button type="button" class="item clickable deos-search-result" data-entity="${esc(r.entity)}" data-id="${esc(r.id)}" onclick="openSearchResult(this.dataset.entity,this.dataset.id)"><strong>${esc(r.title)}</strong><span class="muted">${esc(DEOS_SEARCH_ENTITY_LABELS[r.entity]||r.entity)}</span></button>`).join("") || `<div class="empty">Aucun résultat.</div>`}</div>`);
 }
 
 function listItems(items, prefix = "") {
@@ -28898,11 +28933,15 @@ function getGoogleOAuthClientId() {
   return (getCalendarConnectionSettings().googleClientId || "").trim();
 }
 
-function setGoogleAccessToken(token) {
+function setGoogleAccessToken(token, expiresIn = null) {
   googleAccessToken = token || null;
   if (token) {
     deosSessionService.saveRaw("gc_token", token, { skipIfUnchanged: false });
+    const seconds=Number(expiresIn);
+    if(Number.isFinite(seconds)&&seconds>0)deosSessionService.saveRaw("gc_expires_at",String(Date.now()+seconds*1000),{skipIfUnchanged:false});
+    else deosSessionService.remove("gc_expires_at");
   } else {
+    deosSessionService.remove("gc_expires_at");
     deosSessionService.remove("gc_token");
     deosSessionService.remove("gc_email");
     googleConnectedEmail = "";
@@ -28910,6 +28949,8 @@ function setGoogleAccessToken(token) {
 }
 
 function getGoogleAccessToken() {
+  const expiry=Number(deosSessionService.loadRaw("gc_expires_at",""));
+  if(expiry>0&&Date.now()>=expiry){setGoogleAccessToken(null);updateGoogleConnectionStatus("session_expired");stopGoogleCalendarAutoSync();return null;}
   if (googleAccessToken) return googleAccessToken;
   const stored = deosSessionService.loadRaw("gc_token", "");
   if (stored) {
@@ -28917,6 +28958,17 @@ function getGoogleAccessToken() {
     return stored;
   }
   return null;
+}
+
+async function restoreGoogleCalendarSession() {
+  if(!getGoogleAccessToken()||navigator.onLine===false)return;
+  await fetchGoogleCalendars();
+  if(googleConnectionStatus!=="connected")return;
+  const s=getCalendarConnectionSettings();
+  if(s.googleCalendarId&&s.syncFrequency!=="manual"){
+    if(shouldRunGoogleSyncNow())await syncGoogleCalendarNow({silent:true});
+    scheduleNextGoogleSync();startGoogleCalendarAutoSync();
+  }
 }
 
 function updateGoogleConnectionStatus(status, email) {
@@ -28967,10 +29019,11 @@ function connectGoogleCalendar() {
         renderSettings("Erreur Google : " + (tokenResponse.error_description || tokenResponse.error));
         return;
       }
-      setGoogleAccessToken(tokenResponse.access_token);
-      updateGoogleConnectionStatus("connected");
+      setGoogleAccessToken(tokenResponse.access_token,tokenResponse.expires_in);
+      updateGoogleConnectionStatus("checking");
       await fetchGoogleUserInfo();
       await fetchGoogleCalendars();
+      if(googleConnectionStatus!=="connected"){if(currentView==="settings")renderSettings("Google : session non confirmée. Réessayez la connexion.");return;}
       state.settings.calendarConnection.provider = "google";
       persistSettings();
       // V5.6 — Redémarrer auto-sync si configurée
@@ -28981,8 +29034,10 @@ function connectGoogleCalendar() {
         scheduleNextGoogleSync();
         restartGoogleCalendarAutoSync();
       }
-      renderSettings("Connexion Google réussie !");
-    }
+      if(currentView==="settings")renderSettings("Connexion Google réussie !");
+      if(settings.googleCalendarId&&settings.syncFrequency!=="manual")void syncGoogleCalendarNow({silent:true});
+    },
+    error_callback: () => {if(getGoogleAccessToken()){updateGoogleConnectionStatus("checking");void restoreGoogleCalendarSession();}else updateGoogleConnectionStatus("connection_required");if(currentView==="settings")renderSettings("Autorisation Google non terminée. Cliquez sur Connecter pour réessayer.");}
   });
   tokenClient.requestAccessToken({ prompt: "" });
 }
@@ -29030,6 +29085,7 @@ async function fetchGoogleCalendars() {
       return [];
     }
     const data = await resp.json();
+    updateGoogleConnectionStatus("connected");
     googleAvailableCalendars = (data.items || []).map(c => ({
       id: c.id,
       name: c.summary || c.id,
@@ -29122,61 +29178,32 @@ function normalizeGoogleCalendarEvent(gcEvent, calendarId, calendarName) {
 }
 
 async function fetchGoogleCalendarEvents() {
-  const token = getGoogleAccessToken();
-  if (!token) { updateGoogleConnectionStatus("connection_required"); return []; }
-  const settings = getCalendarConnectionSettings();
-  const calendarId = settings.googleCalendarId;
-  if (!calendarId) { console.warn("[DEOS] Aucun calendrier selectionne."); return []; }
-  const now = new Date();
-  const past = new Date(now); past.setDate(past.getDate() - GOOGLE_SYNC_PAST_DAYS);
-  const future = new Date(now); future.setDate(future.getDate() + GOOGLE_SYNC_FUTURE_DAYS);
-  const params = new URLSearchParams({
-    timeMin: past.toISOString(),
-    timeMax: future.toISOString(),
-    singleEvents: "true",
-    orderBy: "startTime",
-    maxResults: "500"
-  });
-  try {
-    const resp = await fetch(
-      `${GOOGLE_CALENDAR_API}/calendars/${encodeURIComponent(calendarId)}/events?${params}`,
-      { headers: { "Authorization": `Bearer ${token}` } }
-    );
-    if (resp.status === 401) {
-      setGoogleAccessToken(null);
-      updateGoogleConnectionStatus("session_expired");
-      return [];
-    }
-    if (!resp.ok) {
-      console.error("[DEOS] fetchGoogleCalendarEvents HTTP", resp.status);
-      updateGoogleConnectionStatus("connection_error");
-      return [];
-    }
-    const data = await resp.json();
-    const items = (data.items || []).filter(e => e.status !== "cancelled");
-    // [DEOS V5.6.5] DIAGNOSTIC: raw events sample
-    if (items.length > 0) {
-      const sample = items.slice(0, 20).map(e => ({
-        externalId: e.id,
-        summary: e.summary,
-        'start.dateTime': e.start?.dateTime,
-        'start.date': e.start?.date,
-        'end.dateTime': e.end?.dateTime,
-        'end.date': e.end?.date,
-        status: e.status
-      }));
-      console.log("[DEOS GOOGLE RAW SAMPLE] fetched items:", items.length);
-      console.table(sample);
+  const token=getGoogleAccessToken();
+  if(!token){updateGoogleConnectionStatus("session_expired");return [];}
+  const calendarId=getCalendarConnectionSettings().googleCalendarId;
+  if(!calendarId){updateGoogleConnectionStatus("connection_error");return [];}
+  const past=new Date();past.setDate(past.getDate()-GOOGLE_SYNC_PAST_DAYS);
+  const future=new Date();future.setDate(future.getDate()+GOOGLE_SYNC_FUTURE_DAYS);
+  const params=new URLSearchParams({timeMin:past.toISOString(),timeMax:future.toISOString(),singleEvents:"true",orderBy:"startTime",maxResults:"500"});
+  const items=[],visited=new Set();
+  try{
+    while(true){
+      const res=await fetch(`${GOOGLE_CALENDAR_API}/calendars/${encodeURIComponent(calendarId)}/events?${params}`,{headers:{Authorization:`Bearer ${token}`}});
+      if(res.status===401){setGoogleAccessToken(null);updateGoogleConnectionStatus("session_expired");return [];}
+      if(!res.ok){updateGoogleConnectionStatus("connection_error");return [];}
+      const data=await res.json();
+      if(!Array.isArray(data.items)){updateGoogleConnectionStatus("connection_error");return [];}
+      items.push(...data.items.filter(e=>e.status!=="cancelled"));
+      if(!data.nextPageToken)break;
+      if(visited.has(data.nextPageToken))throw Error("Pagination Google répétée");
+      visited.add(data.nextPageToken);params.set("pageToken",data.nextPageToken);
     }
     return items;
-  } catch (e) {
-    console.error("[DEOS] fetchGoogleCalendarEvents:", e);
-    updateGoogleConnectionStatus("connection_error");
-    return [];
-  }
+  }catch(error){console.error("[DEOS] lecture Google Calendar incomplète",error);updateGoogleConnectionStatus("connection_error");return [];}
 }
 
-async function syncGoogleCalendarNow() {
+async function syncGoogleCalendarNow(options = {}) {
+  const report = message => { if(!options.silent && currentView === 'settings') renderSettings(message); };
   console.log("[DEOS SYNC TRACE] syncGoogleCalendarNow entered");
   console.log("[DEOS SYNC TRACE] lock state - googleSyncInProgress:", googleSyncInProgress);
   if (googleSyncInProgress) {
@@ -29187,7 +29214,7 @@ async function syncGoogleCalendarNow() {
   console.log("[DEOS SYNC TRACE] token present:", !!token);
   if (!token) {
     console.warn("[DEOS SYNC TRACE] ? EXIT: No token");
-    renderSettings("Session Google expirée, reconnectez-vous pour continuer.");
+    report("Session Google expirée, reconnectez-vous pour continuer.");
     return;
   }
   const settings = getCalendarConnectionSettings();
@@ -29195,12 +29222,12 @@ async function syncGoogleCalendarNow() {
   console.log("[DEOS SYNC TRACE] calendarId value:", settings.googleCalendarId || "(empty)");
   if (!settings.googleCalendarId) {
     console.warn("[DEOS SYNC TRACE] ? EXIT: No calendar selected");
-    renderSettings("Veuillez sélectionner un calendrier dans la liste avant de synchroniser.");
+    report("Veuillez sélectionner un calendrier dans la liste avant de synchroniser.");
     return;
   }
   console.log("[DEOS SYNC TRACE] ? All pre-checks passed, proceeding with sync");
   googleSyncInProgress = true;
-  renderSettings("Synchronisation en cours...");
+  report("Synchronisation en cours...");
   try {
     const beforeKeys = Object.keys(state.externalEventEnrichments || {});
     const beforeManagers = beforeKeys.map(k => ({ key: k, linkedManagerIds: normalizeLinkedManagerIds(ensureArray(state.externalEventEnrichments[k]?.linkedManagerIds || [])) }));
@@ -29215,10 +29242,10 @@ async function syncGoogleCalendarNow() {
       handleGoogleTokenExpired();
       return;
     }
-    if (googleConnectionStatus === "connection_error") {
+    if (googleConnectionStatus !== "connected" || settings.googleCalendarId !== getCalendarConnectionSettings().googleCalendarId || token !== getGoogleAccessToken()) {
       googleSyncInProgress = false;
       console.error("[DEOS SYNC TRACE] ? Network error during fetch");
-      renderSettings("Erreur réseau lors de la synchronisation. Vérifiez votre connexion.");
+      report("Erreur réseau lors de la synchronisation. Vérifiez votre connexion.");
       return;
     }
     const calId = settings.googleCalendarId;
@@ -29330,12 +29357,12 @@ async function syncGoogleCalendarNow() {
     console.log("[DEOS SYNC TRACE] Message:", msg);
     // [DEOS STATE TRACE] Before renderSettings
     console.log("[DEOS STATE TRACE] before renderSettings:", state.externalCalendarEvents.length);
-    renderSettings(msg);
+    report(msg);
     updateGoogleSyncUi();
   } catch (e) {
     console.error("[DEOS SYNC TRACE] ? Sync failed with exception:", e);
     googleSyncInProgress = false;
-    renderSettings("Erreur inattendue lors de la synchronisation. Consultez la console pour plus de détails.");
+    report("Erreur inattendue lors de la synchronisation. Consultez la console pour plus de détails.");
   }
 }
 
@@ -29362,7 +29389,8 @@ function googleConnectionStatusLabel() {
     client_id_missing: "Client ID manquant",
     connection_required: "Connexion requise",
     connecting: "Connexion en cours...",
-    connected: "Connecte",
+    checking: "Vérification de la session Google…",
+    connected: "Connecté",
     connection_error: "Erreur de connexion",
     session_expired: "Session expiree"
   })[googleConnectionStatus] || "Non configure";
@@ -29370,7 +29398,7 @@ function googleConnectionStatusLabel() {
 
 function googleConnectionStatusClass() {
   if (googleConnectionStatus === "connected") return "green";
-  if (googleConnectionStatus === "connecting") return "orange";
+  if (["checking","connecting"].includes(googleConnectionStatus)) return "orange";
   if (["connection_error", "session_expired"].includes(googleConnectionStatus)) return "red";
   return "orange";
 }
@@ -29399,10 +29427,10 @@ function settingsCalendarConnectionCard() {
       <h2>Agenda et connexions externes</h2>
       <p class="muted">Connectez votre Google Calendar pour importer vos evenements dans DEOS.</p>
       <div class="settings-info-box">
-        <strong>Configuration requise :</strong> Un Client ID Google OAuth est necessaire.
+        <strong>${s.googleClientId ? "Client ID configuré." : "Configuration requise :"}</strong> ${s.googleClientId ? "La session en cours est réutilisée automatiquement tant que Google la valide. Une nouvelle autorisation peut être nécessaire après expiration ou fermeture de l’onglet." : "Un Client ID Google OAuth est nécessaire."}
         Creez un projet dans <a href="https://console.cloud.google.com/" target="_blank" rel="noopener">Google Cloud Console</a>,
         activez l'API Google Calendar, puis creez un identifiant OAuth de type <em>Application Web</em>.
-        Ajoutez <code>http://127.0.0.1:5500</code> dans les origines JavaScript autorisees.
+        Ajoutez l’origine exacte de DEOS (dont <code>${esc(location.origin)}</code> sur cet appareil) dans les origines JavaScript autorisées.
         Ne partagez jamais de Client Secret dans DEOS.
       </div>
     </div>
@@ -29554,7 +29582,8 @@ function handleGoogleTokenExpired() {
   setGoogleAccessToken(null);
   updateGoogleConnectionStatus("session_expired");
   stopGoogleCalendarAutoSync();
-  renderSettings("Votre session Google a expiré. Reconnectez-vous pour reprendre la synchronisation.");
+  if(currentView==="settings")renderSettings("Votre session Google a expiré. Reconnectez-vous pour reprendre la synchronisation.");
+  else showDeosToast("Google Calendar : session expirée, reconnexion dans Paramètres.","warning");
 }
 
 function startGoogleCalendarAutoSync() {
@@ -29563,7 +29592,7 @@ function startGoogleCalendarAutoSync() {
   if (!interval) return;
   googleSyncTimerId = setInterval(async () => {
     if (googleConnectionStatus === "connected" && !googleSyncInProgress) {
-      await syncGoogleCalendarNow();
+      await syncGoogleCalendarNow({silent:true});
     }
   }, interval);
   console.log("[DEOS Google Calendar] Auto-sync démarré, intervalle: " + interval + "ms");
@@ -29718,11 +29747,12 @@ async function runDirectionReleaseUpgrade(){
    const markerRow=(await transport.list('documents')).find(r=>r.item.id===window.DeosDirectionRelease.MARKER);
    const markerStatus=markerRow?JSON.parse(markerRow.item.content).status:'';
 
-   if(!['running','paused'].includes(markerStatus)){
+   if(!['running','paused','completed'].includes(markerStatus)){
     deosDirectionReleasePreflight=true;
     const sync=await syncAllMultiDeviceNow({silent:true,source:'d27-preflight'});
     deosDirectionReleasePreflight=false;
     if(sync.lastError)throw Error('Synchronisation préalable : '+sync.lastError);
+    if(pendingActionDeletionConflicts().length)throw Error('Synchronisation préalable : suppressions Actions à arbitrer dans Paramètres.');
    }
    let legacy=[];try{legacy=JSON.parse(localStorage.getItem('deos_test_engagements_direction_v1')||'[]');}catch{}
    let owner=sessionStorage.getItem('deos_direction_release_device');if(!owner){owner=crypto.randomUUID();sessionStorage.setItem('deos_direction_release_device',owner);}
@@ -29733,6 +29763,11 @@ async function runDirectionReleaseUpgrade(){
      for(const name of entities)if(Array.isArray(snapshot[name]))snapshot[name]=normalizeCollection(name,snapshot[name]);return snapshot;
     },message=>setDeosStartupStatus(message));
     if(recovery)result.data=recovery.data;
+   }
+   // A completed migration with no pending TEST recovery only needs normal sync.
+   // Do not repersist all local collections or clear metadata on every startup.
+   if(markerStatus==='completed' && !recovery){
+    deosDirectionReleaseReady=true;enableAllMultiDevicePilots();setDeosStartupStatus('');scheduleMultiDeviceAutoSync('d27-already-completed');return;
    }
    // Persist only after cloud verification. Clear obsolete shadows/queues before re-enabling sync.
    deosDirectionReleaseReady=true;
