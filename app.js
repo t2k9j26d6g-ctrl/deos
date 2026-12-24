@@ -1,4 +1,4 @@
-const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-PROJECT1-PROD";
+const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-COCKPIT1-PROD";
 // Notes N2 TEST — boîte d’entrée opérationnelle : Notes à traiter dans le Cockpit.
 
 // -- V5.23C : feedback visuel commun pour les actions asynchrones ----------------
@@ -5162,6 +5162,11 @@ function getCockpitMetrics() {
   };
 }
 
+function openCockpitTodayAgenda() {
+  setAgendaFilter("today");
+  requestAnimationFrame(() => document.getElementById("cockpit-today-agenda")?.scrollIntoView({block:"start",behavior:"auto"}));
+}
+
 function cockpitMetricCard(label, value, detail, action) {
   return `<button class="cockpit-metric" type="button" onclick="${action}"><strong>${esc(String(value))}</strong><span>${esc(label)}</span><small>${esc(detail)}</small></button>`;
 }
@@ -5337,7 +5342,7 @@ function getCockpitDirectionBuckets() {
 function cockpitDirectionBucketHtml(label, type, items) {
   const visible = items.slice(0, 5);
   return `<section class="deos-direction-column deos-direction-${type}"><h3>${esc(label)} <span class="deos-direction-count">${items.length}</span></h3>
-    ${visible.map(item => `<button type="button" class="deos-direction-item" onclick="openCockpitEntity('${esc(item.entity)}','${esc(item.id)}')"><strong>${esc(item.title)}</strong><small>${esc(item.reason)}${item.due ? " · " + esc(dueLabel(item.due)) : ""}</small></button>`).join("") || '<div class="empty compact-empty">Aucun sujet identifié.</div>'}
+    ${visible.map(item => `<button type="button" class="deos-direction-item" data-entity="${esc(item.entity)}" data-id="${esc(item.id)}" onclick="openSearchResult(this.dataset.entity,this.dataset.id)"><strong>${esc(item.title)}</strong><small>${esc(item.reason)}${item.due ? " · " + esc(dueLabel(item.due)) : ""}</small></button>`).join("") || '<div class="empty compact-empty">Aucun sujet identifié.</div>'}
     ${items.length > 5 ? `<p class="muted deos-direction-overflow">${items.length - 5} autre(s) sujet(s) dans DEOS</p>` : ""}</section>`;
 }
 
@@ -5370,20 +5375,19 @@ function renderCockpit() {
       </div>
     </div>
 
-    <div class="card cockpit-metrics-row">
-      ${cockpitMetricCard("Rendez-vous aujourd'hui", metrics.todayMeetings, "DEOS + Google", "setAgendaFilter('today')")}
-      ${cockpitMetricCard("Actions en retard", metrics.overdueActions, "Actions non terminees", "setView('actions')")}
-      ${cockpitMetricCard("Decisions a suivre", metrics.decisionsToTrack, "Statuts non appliques", "setView('decisions')")}
-      ${cockpitMetricCard("Projets a risque", metrics.riskyProjects, "Risque explicite ou retard", "setView('projects')")}
-      ${cockpitMetricCard("Priorites actives", metrics.activePriorities, "Priorites non terminees", "setView('priorities')")}
-    </div>
-
     <div class="card deos-direction-card">
-      <div class="row"><h2>Vue de direction · Synthèse des sujets</h2><span class="muted">Automatique · aucune saisie supplémentaire</span></div>
+      <div class="row deos-direction-heading"><h2>Vue de direction · Synthèse des sujets</h2></div>
+      <div class="cockpit-metrics-row deos-direction-metrics">
+      ${cockpitMetricCard("Rendez-vous aujourd'hui", metrics.todayMeetings, "DEOS + Google", "openCockpitTodayAgenda()")}
+      ${cockpitMetricCard("Actions en retard", metrics.overdueActions, "Actions non terminées", "setView('actions')")}
+      ${cockpitMetricCard("Décisions à suivre", metrics.decisionsToTrack, "Statuts non appliqués", "setView('decisions')")}
+      ${cockpitMetricCard("Projets à risque", metrics.riskyProjects, "Risque explicite ou retard", "setView('projects')")}
+      ${cockpitMetricCard("Priorités actives", metrics.activePriorities, "Priorités non terminées", "setView('priorities')")}
+      </div>
       <div class="deos-direction-grid">
-        ${cockpitDirectionBucketHtml("🔴 À arbitrer", "arbitrate", directionBuckets.arbitrate)}
-        ${cockpitDirectionBucketHtml("🟠 À piloter", "pilot", directionBuckets.pilot)}
-        ${cockpitDirectionBucketHtml("🟢 À suivre", "follow", directionBuckets.follow)}
+        ${cockpitDirectionBucketHtml("À arbitrer", "arbitrate", directionBuckets.arbitrate)}
+        ${cockpitDirectionBucketHtml("À piloter", "pilot", directionBuckets.pilot)}
+        ${cockpitDirectionBucketHtml("À suivre", "follow", directionBuckets.follow)}
       </div>
     </div>
 
@@ -5394,8 +5398,8 @@ function renderCockpit() {
 
     <div class="cockpit-workspace">
       <div class="card cockpit-today">
-        <div class="row"><h2>A traiter aujourd'hui</h2><button class="secondary" type="button" onclick="setView('actions')">Voir toutes les actions</button></div>
-        ${todayOperational.map(cockpitOperationalRow).join("") || `<div class="empty">Aucun element operationnel immediat.</div>`}
+        <div class="row"><h2>À traiter aujourd'hui</h2><button class="secondary" type="button" onclick="setView('actions')">Voir toutes les actions</button></div>
+        ${todayOperational.map(cockpitOperationalRow).join("") || `<div class="empty">Aucun élément opérationnel immédiat.</div>`}
         <button class="secondary" type="button" onclick="setView('actions')">Voir les autres</button>
       </div>
 
@@ -5416,7 +5420,7 @@ function renderCockpit() {
         <button class="secondary" type="button" onclick="setView('projects')">Voir tous les projets</button>
       </div>
 
-      <div class="card cockpit-rightpanel">
+      <div class="card cockpit-rightpanel" id="cockpit-today-agenda">
         <div class="row"><h2>Agenda</h2><button class="action" type="button" onclick="openAgendaModal()">+ Nouveau rendez-vous</button></div>
         <div class="agenda-filters">
           <button class="secondary ${agendaFilter === "today" ? "active-filter" : ""}" type="button" onclick="setAgendaFilter('today')">Aujourd'hui</button>
