@@ -1,4 +1,4 @@
-const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-PROD";
+const DEOS_VERSION = window.DeosTest ? "V5.30-D27.3-TEST" : "V5.30-D31-AUTH1-PROD";
 // Notes N2 TEST — boîte d’entrée opérationnelle : Notes à traiter dans le Cockpit.
 
 // -- V5.23C : feedback visuel commun pour les actions asynchrones ----------------
@@ -626,6 +626,105 @@ let deosRemoteAuthService = null;
 let deosRemoteAdapter = null;
 let deosRemoteAuthSubscription = null;
 let deosRemoteRuntime = createRemoteRuntimeState();
+// Auth UI proof: a cached session is not proof of a server-accepted token.
+// Read-only check, deliberately separate from business synchronization and startup.
+let remoteSessionProof = null;
+const REMOTE_SESSION_PROOF_TTL = 60000;
+
+function remoteSessionIdentity() {
+  const service = deosRemoteAuthService;
+  const session = service?.getSession?.();
+  const token = session?.access_token;
+  const userId = session?.user?.id;
+  return { service, token, userId, expiresAt: Number(session?.expires_at || 0) * 1000 };
+}
+
+function remoteSessionView() {
+  const identity = remoteSessionIdentity();
+  const localSession = Boolean(identity.token && identity.userId);
+  const ready = deosRemoteRuntime.configurationStatus === "ready";
+  const offline = navigator.onLine === false;
+  const matches = remoteSessionProof?.service === identity.service && remoteSessionProof?.token === identity.token;
+  let key = "signed_out";
+  if (!ready || deosRemoteRuntime.temporaryLocal) key = "local";
+  else if (offline) key = "offline";
+  else if (!localSession) key = deosRemoteRuntime.connectionStatus === "pending" ? "pending" : "signed_out";
+  else if (identity.expiresAt && identity.expiresAt <= Date.now()) key = "expired";
+  else if (!matches || Date.now() - remoteSessionProof.at >= REMOTE_SESSION_PROOF_TTL || remoteSessionProof.state === "checking") key = "checking";
+  else key = remoteSessionProof.state;
+  const labels = {
+    signed_out: "Non connecté", local: "Mode local / distant indisponible", offline: "Hors ligne — non vérifié",
+    pending: "Initialisation en cours", expired: "Session expirée", checking: "Vérification serveur en cours",
+    verified: "Connecté — vérifié par Supabase", rejected: "Session refusée — reconnectez-vous",
+    unavailable: "Session non vérifiée — serveur inaccessible"
+  };
+  return {
+    key, label: labels[key], localSession,
+    connectEnabled: ready && !offline && key !== "pending" && (!localSession || key === "rejected" || key === "expired"),
+    disconnectEnabled: ready && localSession,
+    verifiedAt: matches && remoteSessionProof.state === "verified" ? remoteSessionProof.at : 0
+  };
+}
+
+function paintRemoteSessionProof() {
+  const view = remoteSessionView();
+  const status = document.getElementById("remoteAuthVerifiedStatus");
+  if (status) status.textContent = view.label;
+  const stamp = document.getElementById("remoteAuthVerifiedAt");
+  if (stamp) stamp.textContent = view.verifiedAt ? new Date(view.verifiedAt).toLocaleString("fr-FR") : "—";
+  for (const [id, enabled] of [["remoteAuthConnectButton", view.connectEnabled], ["remoteAuthDisconnectButton", view.disconnectEnabled]]) {
+    const button = document.getElementById(id);
+    if (!button) continue;
+    button.disabled = !enabled;
+    button.classList.toggle("action", enabled);
+    button.classList.toggle("secondary", !enabled);
+  }
+  applyRemoteEnvironmentBadge();
+  renderRemoteUserContext();
+}
+
+async function verifyRemoteSession(force = false) {
+  const identity = remoteSessionIdentity();
+  if (navigator.onLine === false || deosRemoteRuntime.configurationStatus !== "ready" ||
+      deosRemoteRuntime.temporaryLocal || !identity.token || !identity.userId) {
+    remoteSessionProof = null;
+    return remoteSessionView();
+  }
+  const old = remoteSessionProof;
+  const same = old?.service === identity.service && old?.token === identity.token;
+  if (same && old.state === "checking") return old.promise;
+  if (!force && same && Date.now() - old.at < REMOTE_SESSION_PROOF_TTL) return remoteSessionView();
+  const proof = { service: identity.service, token: identity.token, at: Date.now(), state: "checking", promise: null };
+  remoteSessionProof = proof;
+  proof.promise = Promise.resolve().then(async () => {
+    try {
+      const result = await withRemoteTimeout(
+        identity.service.getClient().auth.getUser(identity.token), 10000,
+        "REMOTE_AUTH_PROOF_TIMEOUT", "Vérification de session trop lente."
+      );
+      const error = result?.error;
+      proof.state = error ? ([401, 403].includes(Number(error.status)) ? "rejected" : "unavailable")
+        : (result?.data?.user?.id === identity.userId ? "verified" : "rejected");
+    } catch (error) {
+      proof.state = [401, 403].includes(Number(error?.status)) ? "rejected" : "unavailable";
+    }
+    proof.at = Date.now();
+    const current = remoteSessionIdentity();
+    // Discard a response after logout, token renewal, or change of client/project.
+    if (remoteSessionProof === proof && current.service === identity.service && current.token === identity.token) {
+      if (navigator.onLine === false || deosRemoteRuntime.temporaryLocal) remoteSessionProof = null;
+      paintRemoteSessionProof();
+    }
+    return remoteSessionView();
+  });
+  return proof.promise;
+}
+
+function refreshRemoteSessionProof() {
+  void verifyRemoteSession();
+}
+
+
 let deosRemoteUserContextUi = {
   expanded: false,
   networkBound: false
@@ -26356,6 +26455,7 @@ function remoteConfigurationLabel(status = deosRemoteRuntime.configurationStatus
 }
 
 function remoteConnectionLabel(status = deosRemoteRuntime.connectionStatus) {
+  if (status === "authenticated") return remoteSessionView().label;
   return ({
     local_only: "Mode local uniquement",
     pending: "Initialisation distante en cours",
@@ -26392,6 +26492,10 @@ function remoteStartupModeKey() {
 }
 
 function remoteStartupModeLabel(mode = remoteStartupModeKey()) {
+  if (mode === "test_connected") {
+    const proof = remoteSessionView();
+    if (proof.key !== "verified") return `MODE TEST — ${proof.key === "offline" ? "HORS LIGNE" : proof.key === "expired" || proof.key === "rejected" ? "SESSION INVALIDE" : "SESSION NON VÉRIFIÉE"}`;
+  }
   return ({
     local: "MODE LOCAL",
     test_connecting: "CONNEXION EN COURS",
@@ -26438,10 +26542,12 @@ function remoteUserConnectionState() {
     };
   }
   if (signedIn) {
+    refreshRemoteSessionProof();
+    const proof = remoteSessionView();
     return {
-      summaryLabel: "Connecté",
-      detailLabel: "Connecté",
-      tone: "connected"
+      summaryLabel: proof.key === "verified" ? "Connecté" : proof.key === "rejected" || proof.key === "expired" ? "Session invalide" : "Non vérifié",
+      detailLabel: proof.label,
+      tone: proof.key === "verified" ? "connected" : "offline"
     };
   }
   return {
@@ -26475,8 +26581,10 @@ function toggleRemoteUserContext() {
 
 function bindRemoteUserContextNetworkListeners() {
   if (deosRemoteUserContextUi.networkBound || typeof window === "undefined") return;
-  window.addEventListener("online", () => renderRemoteUserContext());
-  window.addEventListener("offline", () => renderRemoteUserContext());
+  window.addEventListener("online", () => { remoteSessionProof = null; paintRemoteSessionProof(); });
+  window.addEventListener("offline", () => { remoteSessionProof = null; paintRemoteSessionProof(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) paintRemoteSessionProof(); });
+  window.setInterval(() => { if (!document.hidden && remoteSessionIdentity().token) paintRemoteSessionProof(); }, REMOTE_SESSION_PROOF_TTL);
   deosRemoteUserContextUi.networkBound = true;
 }
 
@@ -27428,6 +27536,7 @@ async function disableRemoteMode() {
 }
 
 function openRemoteAuthDialog(mode = "password") {
+  if (!remoteSessionView().connectEnabled) return;
   deosRemoteAuthDialog = {
     ...deosRemoteAuthDialog,
     open: true,
@@ -27636,11 +27745,15 @@ async function testRemoteConnection() {
   try {
     if (!deosRemoteAuthService) await initializeRemoteServices({ silent: true });
     if (!deosRemoteAuthService) throw { code: "REMOTE_NOT_READY", message: "Service distant indisponible." };
-    await deosRemoteAuthService.testConnection();
+    const hasSession = remoteSessionView().localSession;
+    if (hasSession) {
+      const verified = await verifyRemoteSession(true);
+      if (verified.key !== "verified") throw { code: "SESSION_NON_VERIFIEE", message: verified.label };
+    } else await withRemoteTimeout(deosRemoteAuthService.testConnection(), 10000, "REMOTE_TEST_TIMEOUT", "Serveur trop lent.");
     deosRemoteRuntime.lastConnectionTestAt = new Date().toLocaleString("fr-FR");
-    deosRemoteRuntime.lastConnectionTestResult = "OK";
-    setRemoteLastOperation("Test de connexion distant reussi.");
-    renderSettings("Test de connexion distant reussi.");
+    deosRemoteRuntime.lastConnectionTestResult = hasSession ? "Session vérifiée" : "Serveur accessible — non connecté";
+    setRemoteLastOperation(deosRemoteRuntime.lastConnectionTestResult);
+    renderSettings(deosRemoteRuntime.lastConnectionTestResult);
   } catch (error) {
     deosRemoteRuntime.lastConnectionTestAt = new Date().toLocaleString("fr-FR");
     deosRemoteRuntime.lastConnectionTestResult = error.code || "ECHEC";
@@ -27743,6 +27856,8 @@ function renderRemoteTestRecordsHtml() {
 }
 
 function renderRemoteSettingsCardHtml() {
+  refreshRemoteSessionProof();
+  const proof = remoteSessionView();
   const config = getRemoteSyncSettings();
   const signedIn = Boolean(deosRemoteAuthService && deosRemoteAuthService.isAuthenticated && deosRemoteAuthService.isAuthenticated());
   const workspaceName = deosRemoteRuntime.workspace?.name || "--";
@@ -27750,7 +27865,7 @@ function renderRemoteSettingsCardHtml() {
   const lastConnection = deosRemoteRuntime.lastConnectionTestAt
     ? `${deosRemoteRuntime.lastConnectionTestAt} · ${deosRemoteRuntime.lastConnectionTestResult || "OK"}`
     : "Aucun test realise";
-  return `<div id="remoteSyncSettingsCard" class="card settings-card settings-remote-card"><div class="settings-card-heading"><div><h2>Synchronisation multi-appareils - Test</h2><p class="muted">Preparation du backend Supabase de test et de l'authentification, sans migration des donnees metier DEOS.</p></div><span class="remote-mode-badge ${remoteModeClass(deosRemoteRuntime.mode)}">${esc(remoteModeLabel(deosRemoteRuntime.mode))}</span></div><div class="settings-warning-box"><strong>Attention</strong><p>Les donnees metier DEOS ne sont pas encore synchronisees dans cette version.</p></div><div class="settings-info-box">${esc(remoteConfigSourceNotice())}</div><div class="settings-card-grid"><section class="settings-card-block"><h3>Configuration publique</h3><div class="settings-card-control settings-inline-check"><label><input id="remoteEnabled" type="checkbox" ${config.enabled ? "checked" : ""}> Activer le mode distant de test</label></div><div class="settings-card-control"><label for="remoteProvider">Fournisseur</label><select id="remoteProvider"><option value="supabase" selected>Supabase</option></select></div><div class="settings-card-control"><label for="remoteEnvironment">Environnement</label><select id="remoteEnvironment"><option value="test" ${config.environment === "test" ? "selected" : ""}>Test</option><option value="production" ${config.environment === "production" ? "selected" : ""}>Production (bloque)</option></select></div><div class="settings-card-control"><label for="remoteSupabaseUrl">SUPABASE_URL</label><input id="remoteSupabaseUrl" value="${esc(config.supabaseUrl)}" placeholder="https://xxxx.supabase.co"></div><div class="settings-card-control"><label for="remoteSupabasePublishableKey">SUPABASE_PUBLISHABLE_KEY</label><input id="remoteSupabasePublishableKey" value="${esc(config.supabasePublishableKey)}" placeholder="eyJ... cle publique publishable"></div><div class="settings-card-control"><label for="remoteAuthRedirectUrl">URL de redirection Auth</label><input id="remoteAuthRedirectUrl" value="${esc(config.authRedirectUrl)}" placeholder="http://127.0.0.1:5500/index.html"></div><div class="settings-card-control settings-inline-check"><label><input id="remoteDebug" type="checkbox" ${config.debug ? "checked" : ""}> Debug distant (desactive par defaut)</label></div><div class="row-actions"><button class="action" type="button" onclick="saveRemoteSettings()">Enregistrer la configuration de test</button><button class="secondary" type="button" onclick="disableRemoteMode()">Desactiver le mode distant</button></div></section><section class="settings-card-block"><h3>Etat distant</h3><div class="settings-calendar-summary"><div class="settings-calendar-summary-item"><strong>Mode actuel</strong><span>${esc(remoteModeLabel(deosRemoteRuntime.mode))}</span></div><div class="settings-calendar-summary-item"><strong>Fournisseur</strong><span>${esc((deosRemoteRuntime.provider || "supabase").toUpperCase())}</span></div><div class="settings-calendar-summary-item"><strong>Etat de configuration</strong><span>${esc(remoteConfigurationLabel())}</span></div><div class="settings-calendar-summary-item"><strong>Etat de connexion</strong><span>${esc(remoteConnectionLabel())}</span></div><div class="settings-calendar-summary-item"><strong>Email utilisateur</strong><span>${esc(signedIn ? (deosRemoteRuntime.user?.email || "") : "--")}</span></div><div class="settings-calendar-summary-item"><strong>Workspace actif</strong><span>${esc(workspaceName)}</span></div><div class="settings-calendar-summary-item"><strong>Site actif</strong><span>${esc(siteName)}</span></div><div class="settings-calendar-summary-item"><strong>Role actif</strong><span>${esc(remoteRoleLabel(deosRemoteRuntime.role))}</span></div><div class="settings-calendar-summary-item"><strong>Derniere operation distante</strong><span>${esc(deosRemoteRuntime.lastOperation || "Aucune operation distante.")}</span></div><div class="settings-calendar-summary-item"><strong>Test de connexion</strong><span>${esc(lastConnection)}</span></div></div>${deosRemoteRuntime.lastError ? `<p class="remote-error-box">${esc(deosRemoteRuntime.lastError)}</p>` : ""}<div class="row-actions"><button class="action" type="button" onclick="openRemoteAuthDialog()" ${deosRemoteRuntime.configurationStatus === "ready" ? "" : "disabled"}>Se connecter</button><button class="secondary" type="button" onclick="remoteSignOut()" ${signedIn ? "" : "disabled"}>Se deconnecter</button><button class="secondary" type="button" onclick="testRemoteConnection()" ${config.enabled ? "" : "disabled"}>Tester la connexion</button><button class="secondary" type="button" onclick="createRemoteTestRecord()" ${signedIn && remoteCanWrite() ? "" : "disabled"}>Creer un enregistrement test</button><button class="secondary" type="button" onclick="refreshRemoteTestRecords()" ${signedIn ? "" : "disabled"}>Actualiser les tests</button></div></section></div><div class="card settings-card remote-records-card"><h3>Enregistrements distants de test</h3>${renderRemoteTestRecordsHtml()}</div></div>`;
+  return `<div id="remoteSyncSettingsCard" class="card settings-card settings-remote-card"><div class="settings-card-heading"><div><h2>Synchronisation multi-appareils - Test</h2><p class="muted">Preparation du backend Supabase de test et de l'authentification, sans migration des donnees metier DEOS.</p></div><span class="remote-mode-badge ${remoteModeClass(deosRemoteRuntime.mode)}">${esc(remoteModeLabel(deosRemoteRuntime.mode))}</span></div><div class="settings-warning-box"><strong>Attention</strong><p>Les donnees metier DEOS ne sont pas encore synchronisees dans cette version.</p></div><div class="settings-info-box">${esc(remoteConfigSourceNotice())}</div><div class="settings-card-grid"><section class="settings-card-block"><h3>Configuration publique</h3><div class="settings-card-control settings-inline-check"><label><input id="remoteEnabled" type="checkbox" ${config.enabled ? "checked" : ""}> Activer le mode distant de test</label></div><div class="settings-card-control"><label for="remoteProvider">Fournisseur</label><select id="remoteProvider"><option value="supabase" selected>Supabase</option></select></div><div class="settings-card-control"><label for="remoteEnvironment">Environnement</label><select id="remoteEnvironment"><option value="test" ${config.environment === "test" ? "selected" : ""}>Test</option><option value="production" ${config.environment === "production" ? "selected" : ""}>Production (bloque)</option></select></div><div class="settings-card-control"><label for="remoteSupabaseUrl">SUPABASE_URL</label><input id="remoteSupabaseUrl" value="${esc(config.supabaseUrl)}" placeholder="https://xxxx.supabase.co"></div><div class="settings-card-control"><label for="remoteSupabasePublishableKey">SUPABASE_PUBLISHABLE_KEY</label><input id="remoteSupabasePublishableKey" value="${esc(config.supabasePublishableKey)}" placeholder="eyJ... cle publique publishable"></div><div class="settings-card-control"><label for="remoteAuthRedirectUrl">URL de redirection Auth</label><input id="remoteAuthRedirectUrl" value="${esc(config.authRedirectUrl)}" placeholder="http://127.0.0.1:5500/index.html"></div><div class="settings-card-control settings-inline-check"><label><input id="remoteDebug" type="checkbox" ${config.debug ? "checked" : ""}> Debug distant (desactive par defaut)</label></div><div class="row-actions"><button class="action" type="button" onclick="saveRemoteSettings()">Enregistrer la configuration de test</button><button class="secondary" type="button" onclick="disableRemoteMode()">Desactiver le mode distant</button></div></section><section class="settings-card-block"><h3>Etat distant</h3><div class="settings-calendar-summary"><div class="settings-calendar-summary-item"><strong>Mode actuel</strong><span>${esc(remoteModeLabel(deosRemoteRuntime.mode))}</span></div><div class="settings-calendar-summary-item"><strong>Fournisseur</strong><span>${esc((deosRemoteRuntime.provider || "supabase").toUpperCase())}</span></div><div class="settings-calendar-summary-item"><strong>Etat de configuration</strong><span>${esc(remoteConfigurationLabel())}</span></div><div class="settings-calendar-summary-item"><strong>Etat de connexion</strong><span id="remoteAuthVerifiedStatus" role="status">${esc(proof.label)}</span></div><div class="settings-calendar-summary-item"><strong>Session vérifiée le</strong><span id="remoteAuthVerifiedAt">${esc(proof.verifiedAt ? new Date(proof.verifiedAt).toLocaleString("fr-FR") : "—")}</span></div><div class="settings-calendar-summary-item"><strong>Email utilisateur</strong><span>${esc(signedIn ? (deosRemoteRuntime.user?.email || "") : "--")}</span></div><div class="settings-calendar-summary-item"><strong>Workspace actif</strong><span>${esc(workspaceName)}</span></div><div class="settings-calendar-summary-item"><strong>Site actif</strong><span>${esc(siteName)}</span></div><div class="settings-calendar-summary-item"><strong>Role actif</strong><span>${esc(remoteRoleLabel(deosRemoteRuntime.role))}</span></div><div class="settings-calendar-summary-item"><strong>Derniere operation distante</strong><span>${esc(deosRemoteRuntime.lastOperation || "Aucune operation distante.")}</span></div><div class="settings-calendar-summary-item"><strong>Test de connexion</strong><span>${esc(lastConnection)}</span></div></div>${deosRemoteRuntime.lastError ? `<p class="remote-error-box">${esc(deosRemoteRuntime.lastError)}</p>` : ""}<div class="row-actions"><button id="remoteAuthConnectButton" class="${proof.connectEnabled ? "action" : "secondary"}" type="button" onclick="openRemoteAuthDialog()" ${proof.connectEnabled ? "" : "disabled"}>Se connecter</button><button id="remoteAuthDisconnectButton" class="${proof.disconnectEnabled ? "action" : "secondary"}" type="button" onclick="remoteSignOut()" ${proof.disconnectEnabled ? "" : "disabled"}>Se déconnecter</button><button class="secondary" type="button" onclick="testRemoteConnection()" ${config.enabled ? "" : "disabled"}>Tester la connexion</button><button class="secondary" type="button" onclick="createRemoteTestRecord()" ${signedIn && remoteCanWrite() ? "" : "disabled"}>Creer un enregistrement test</button><button class="secondary" type="button" onclick="refreshRemoteTestRecords()" ${signedIn ? "" : "disabled"}>Actualiser les tests</button></div></section></div><div class="card settings-card remote-records-card"><h3>Enregistrements distants de test</h3>${renderRemoteTestRecordsHtml()}</div></div>`;
 }
 
 function mountRemoteSettingsCard() {
